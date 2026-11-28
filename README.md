@@ -3,13 +3,15 @@
 A Windows desktop app for gamers: keeps the last moments of your game in memory, saves them
 with a hotkey, and lets you trim, combine, and export them without another program.
 
-![The Hindsight installer](docs/images/installer.png)
+![Hindsight](docs/images/app.png)
 
 ## Download
 
 Get `Hindsight-Setup-1.0.0.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
+
+![The Hindsight installer](docs/images/installer.png)
 
 To check that your download is the real one, run this in PowerShell and compare the result with
 the SHA-256 on the release page:
