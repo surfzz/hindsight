@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+release/
+src-tauri/gen/
+src-tauri/binaries/
+bench-output/
+*.log
+*.key
+.DS_Store

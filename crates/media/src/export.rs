@@ -1,0 +1,740 @@
+use crate::encoders::{self, Codec, Encoder};
+use crate::process::{args, run_with_progress, CancelToken, Progress, Tools};
+use crate::project::{Background, Fit, ProjectDoc, TimelineClip, separate_tracks};
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    H264,
+    Hevc,
+    Webm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+    Custom,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSettings {
+    pub resolution: u32,
+    pub fps: u32,
+    pub format: Format,
+    pub quality: Quality,
+    #[serde(default)]
+    pub bitrate_kbps: u32,
+    #[serde(default = "yes")]
+    pub hardware: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedText {
+    pub id: String,
+    pub image: PathBuf,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub fn output_fps(doc: &ProjectDoc, s: &ExportSettings) -> f64 {
+    if doc.motion_blur.enabled {
+        return doc.motion_blur.fps.clamp(24, 60) as f64;
+    }
+    if s.fps > 0 {
+        return s.fps as f64;
+    }
+    let source = doc.clips.iter().map(|c| c.fps).fold(0.0, f64::max);
+    if source < 1.0 {
+        60.0
+    } else {
+        source.min(120.0)
+    }
+}
+
+pub fn video_kbps(doc: &ProjectDoc, s: &ExportSettings) -> u32 {
+    if s.quality == Quality::Custom {
+        return s.bitrate_kbps.clamp(500, 200_000);
+    }
+    let (w, h) = doc.frame_size(s.resolution);
+    let load = (w as f64 * h as f64 * output_fps(doc, s)) / (1920.0 * 1080.0 * 60.0);
+    let base = match s.quality {
+        Quality::Low => 7_000.0,
+        Quality::Medium => 14_000.0,
+        _ => 26_000.0,
+    };
+    let codec = match s.format {
+        Format::H264 => 1.0,
+        Format::Hevc => 0.7,
+        Format::Webm => 0.6,
+    };
+    ((base * load.powf(0.8) * codec / 100.0).round() as u32 * 100).clamp(500, 200_000)
+}
+
+pub const AUDIO_KBPS: u32 = 192;
+
+const BLUR_SIZE: u32 = 90;
+const BLUR_SIGMA: u32 = 5;
+
+pub fn estimate_bytes(doc: &ProjectDoc, s: &ExportSettings) -> u64 {
+    let kbps = video_kbps(doc, s) + AUDIO_KBPS;
+    (kbps as f64 * 1000.0 / 8.0 * doc.duration()) as u64
+}
+
+pub fn choose_encoder(tools: &Tools, s: &ExportSettings) -> Encoder {
+    match (s.format, s.hardware) {
+        (Format::H264, true) => encoders::best(tools, Codec::H264),
+        (Format::H264, false) => encoders::software(Codec::H264),
+        (Format::Hevc, true) => encoders::best(tools, Codec::Hevc),
+        (Format::Hevc, false) => encoders::software(Codec::Hevc),
+        (Format::Webm, true) => encoders::best_webm(tools),
+        (Format::Webm, false) => encoders::software(Codec::Vp9),
+    }
+}
+
+pub fn extension(f: Format) -> &'static str {
+    match f {
+        Format::Webm => "webm",
+        _ => "mp4",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+pub fn placement(c: &TimelineClip, fw: u32, fh: u32) -> Placement {
+    let (fw, fh) = (fw as f64, fh as f64);
+    let sw = (c.width * c.crop.w).max(1.0);
+    let sh = (c.height * c.crop.h).max(1.0);
+    let (kx, ky) = match c.fit {
+        Fit::Fit => {
+            let k = (fw / sw).min(fh / sh);
+            (k, k)
+        }
+        Fit::Fill => {
+            let k = (fw / sw).max(fh / sh);
+            (k, k)
+        }
+        Fit::Stretch => (fw / sw, fh / sh),
+    };
+    let z = c.scale.clamp(0.05, 8.0);
+    let even = |v: f64| ((v / 2.0).round() as i64 * 2).max(2);
+    let (w, h) = (even(sw * kx * z), even(sh * ky * z));
+    let x = ((fw - w as f64) / 2.0 + c.offset_x * fw).round() as i64;
+    let y = ((fh - h as f64) / 2.0 + c.offset_y * fh).round() as i64;
+    Placement { x, y, w, h }
+}
+
+fn place_filter(c: &TimelineClip, fw: u32, fh: u32) -> String {
+    let p = placement(c, fw, fh);
+    let (fw, fh) = (fw as i64, fh as i64);
+    let mut f = String::new();
+    let cropped = c.crop.x > 0.0005
+        || c.crop.y > 0.0005
+        || c.crop.w < 0.9995
+        || c.crop.h < 0.9995;
+    if cropped {
+        let _ = write!(
+            f,
+            "crop=w=iw*{:.5}:h=ih*{:.5}:x=iw*{:.5}:y=ih*{:.5}:exact=0,",
+            c.crop.w, c.crop.h, c.crop.x, c.crop.y
+        );
+    }
+    let _ = write!(f, "scale={}:{}:flags=bicubic,setsar=1", p.w, p.h);
+    let left = p.x.max(0);
+    let top = p.y.max(0);
+    let right = (p.x + p.w).min(fw);
+    let bottom = (p.y + p.h).min(fh);
+    if right - left < 2 || bottom - top < 2 {
+        let _ = write!(
+            f,
+            ",drawbox=color=black:t=fill,scale={fw}:{fh}:flags=neighbor,setsar=1"
+        );
+        return f;
+    }
+    let even = |v: i64| v / 2 * 2;
+    let (vw, vh) = (even(right - left).max(2), even(bottom - top).max(2));
+    if vw != p.w || vh != p.h {
+        let _ = write!(f, ",crop={vw}:{vh}:{}:{}", (-p.x).max(0), (-p.y).max(0));
+    }
+    if vw != fw || vh != fh {
+        let _ = write!(f, ",pad={fw}:{fh}:{}:{}:black", even(left), even(top));
+    }
+    f
+}
+
+pub struct Plan {
+    pub args: Vec<String>,
+    pub duration: f64,
+    pub fps: f64,
+}
+
+fn num(v: f64) -> String {
+    format!("{v:.5}")
+}
+
+fn blend_filter(doc: &ProjectDoc, c: &crate::project::TimelineClip, out_fps: f64) -> String {
+    let mb = &doc.motion_blur;
+    if !mb.enabled {
+        return String::new();
+    }
+    let n = (mb.amount * c.fps * c.speed.max(0.05) / out_fps.max(1.0)).round().max(1.0) as usize;
+    if n < 2 {
+        return String::new();
+    }
+    match mb.weights(n) {
+        Some(w) => format!(",tmix=frames={n}:weights='{w}'"),
+        None => format!(",tmix=frames={n}"),
+    }
+}
+
+fn color_filter(c: &crate::project::ColorAdjust) -> String {
+    if c.is_neutral() {
+        return String::new();
+    }
+    let (b, k, s) = (c.brightness.max(0.0), c.contrast.max(0.0), c.saturation.max(0.0));
+    let chroma = num(b * k * s);
+    format!(
+        ",lutyuv=y=125.5+(16+(val-16)*{}-125.5)*{}:u=128+(val-128)*{chroma}:v=128+(val-128)*{chroma}",
+        num(b),
+        num(k)
+    )
+}
+
+pub fn plan(
+    doc: &ProjectDoc,
+    s: &ExportSettings,
+    texts: &[RenderedText],
+    encoder: &Encoder,
+    out: &Path,
+) -> Result<Plan> {
+    if doc.clips.is_empty() {
+        bail!("Add at least one clip to the timeline before exporting.");
+    }
+    let (fw, fh) = doc.frame_size(s.resolution);
+    let fps = output_fps(doc, s);
+    let rate = num(fps);
+    let mut a = args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1"]);
+    let mut graph = String::new();
+    let mut inputs = 0usize;
+
+    for (i, c) in doc.clips.iter().enumerate() {
+        let d = c.duration();
+        if d < 0.02 {
+            bail!("Clip {} is too short to export.", i + 1);
+        }
+        a.extend(args([
+            "-ss",
+            &num(c.start.max(0.0)),
+            "-t",
+            &num((c.end - c.start).max(0.02) + 0.1),
+            "-i",
+            &c.path,
+        ]));
+        let input = inputs;
+        inputs += 1;
+
+        let blur = doc.background == Background::Blur && !covers(c, fw, fh);
+        let timing = format!(
+            "setpts=(PTS-STARTPTS)/{}{},fps={rate}:start_time=0{}",
+            num(c.speed.max(0.05)),
+            blend_filter(doc, c, fps),
+            color_filter(&c.color)
+        );
+        let mut tail = format!(
+            ",tpad=stop=-1:stop_mode=clone,trim=duration={},setpts=PTS-STARTPTS",
+            num(d)
+        );
+        let fade_in = c.fade_in.min(d / 2.0);
+        let fade_out = c.fade_out.min(d / 2.0);
+        if fade_in > 0.01 {
+            let _ = write!(tail, ",fade=t=in:st=0:d={}", num(fade_in));
+        }
+        if fade_out > 0.01 {
+            let _ = write!(
+                tail,
+                ",fade=t=out:st={}:d={}",
+                num(d - fade_out),
+                num(fade_out)
+            );
+        }
+        let _ = write!(tail, ",format=yuv420p,fps={rate}[v{i}];");
+        if blur {
+            let k = BLUR_SIZE as f64 / fw.min(fh) as f64;
+            let small = |v: u32| ((v as f64 * k / 2.0).round() as u32 * 2).max(2);
+            let (bw, bh) = (small(fw), small(fh));
+            let p = placement(c, fw, fh);
+            let _ = write!(
+                graph,
+                "[{input}:v:0]{timing},split[bg{i}][fg{i}];\
+                 [bg{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,\
+                 crop={bw}:{bh},gblur=sigma={BLUR_SIGMA},lutyuv=y=16+(val-16)*0.8:u=128+(val-128)*0.8:v=128+(val-128)*0.8,scale={fw}:{fh}:flags=bilinear,setsar=1[bb{i}];\
+                 [fg{i}]{}scale={}:{}:flags=bicubic,setsar=1[ff{i}];\
+                 [bb{i}][ff{i}]overlay=x={}:y={}:shortest=0{tail}",
+                crop_only(c),
+                p.w,
+                p.h,
+                p.x,
+                p.y
+            );
+        } else {
+            let _ = write!(
+                graph,
+                "[{input}:v:0]{timing},{}{tail}",
+                place_filter(c, fw, fh)
+            );
+        }
+
+        let silent = c.muted || c.audio_tracks == 0 || c.volume <= 0.001;
+        if silent {
+            let _ = write!(
+                graph,
+                "anullsrc=r=48000:cl=stereo,atrim=duration={}[a{i}];",
+                num(d)
+            );
+        } else {
+            let prep = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
+            let rebalanced = (c.game_volume - 1.0).abs() > 0.005 || (c.mic_volume - 1.0).abs() > 0.005;
+            let split = separate_tracks(c.audio_tracks).filter(|_| rebalanced || c.audio_tracks == 2);
+            match split {
+                Some((game, mic)) => {
+                    let _ = write!(
+                        graph,
+                        "[{input}:a:{game}]{prep},volume={}[ga{i}];[{input}:a:{mic}]{prep},volume={}[ma{i}];\
+                         [ga{i}][ma{i}]amix=inputs=2:normalize=0:duration=longest,",
+                        num(c.game_volume),
+                        num(c.mic_volume)
+                    );
+                }
+                None => {
+                    let _ = write!(graph, "[{input}:a:0]{prep},");
+                }
+            }
+            let mut f = String::from("asetpts=PTS-STARTPTS");
+            for t in tempo_chain(c.speed) {
+                let _ = write!(f, ",atempo={}", num(t));
+            }
+            if (c.volume - 1.0).abs() > 0.005 {
+                let _ = write!(f, ",volume={}", num(c.volume));
+            }
+            let _ = write!(f, ",apad,atrim=duration={},asetpts=PTS-STARTPTS", num(d));
+            if fade_in > 0.01 {
+                let _ = write!(f, ",afade=t=in:st=0:d={}", num(fade_in));
+            }
+            if fade_out > 0.01 {
+                let _ = write!(
+                    f,
+                    ",afade=t=out:st={}:d={}",
+                    num(d - fade_out),
+                    num(fade_out)
+                );
+            }
+            let _ = write!(graph, "{f}[a{i}];");
+        }
+    }
+
+    let mut vlast = "v0".to_string();
+    let mut alast = "a0".to_string();
+    let mut elapsed = doc.clips[0].duration();
+    for i in 1..doc.clips.len() {
+        let overlap = doc.overlap(i);
+        let kind = doc.clips[i].transition.xfade();
+        match kind {
+            Some(kind) if overlap > 1.5 / fps => {
+                let _ = write!(
+                    graph,
+                    "[{vlast}][v{i}]xfade=transition={kind}:duration={}:offset={},fps={rate}[vx{i}];\
+                     [{alast}][a{i}]acrossfade=d={}:c1=tri:c2=tri[ax{i}];",
+                    num(overlap),
+                    num(elapsed - overlap),
+                    num(overlap)
+                );
+                elapsed += doc.clips[i].duration() - overlap;
+            }
+            _ => {
+                let _ = write!(
+                    graph,
+                    "[{vlast}][v{i}]concat=n=2:v=1:a=0,fps={rate}[vx{i}];\
+                     [{alast}][a{i}]concat=n=2:v=0:a=1[ax{i}];"
+                );
+                elapsed += doc.clips[i].duration();
+            }
+        }
+        vlast = format!("vx{i}");
+        alast = format!("ax{i}");
+    }
+    let total = elapsed;
+
+    for (n, t) in texts.iter().enumerate() {
+        let Some(o) = doc.texts.iter().find(|o| o.id == t.id) else {
+            continue;
+        };
+        let start = o.start.max(0.0);
+        let length = o.duration.min(total - start);
+        if length <= 0.02 {
+            continue;
+        }
+        a.push("-i".into());
+        a.push(t.image.to_string_lossy().into_owned());
+        let input = inputs;
+        inputs += 1;
+        let w = ((t.w * fw as f64).round() as i64).max(1);
+        let h = ((t.h * fh as f64).round() as i64).max(1);
+        let x = (t.x * fw as f64).round() as i64;
+        let y = (t.y * fh as f64).round() as i64;
+        let fade = o.fade.min(length / 2.0);
+        let mut f = format!(
+            "[{input}:v:0]format=rgba,scale={w}:{h}:flags=bicubic,loop=loop=-1:size=1:start=0,\
+             setpts=N/({rate})/TB,fps={rate},trim=duration={}",
+            num(length)
+        );
+        if fade > 0.01 {
+            let _ = write!(
+                f,
+                ",fade=t=in:st=0:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1",
+                num(fade),
+                num(length - fade),
+                num(fade)
+            );
+        }
+        let _ = write!(
+            f,
+            ",setpts=PTS+{}/TB[t{n}];[{vlast}][t{n}]overlay=x={x}:y={y}:eof_action=pass:\
+             enable='between(t,{},{})'[vt{n}];",
+            num(start),
+            num(start),
+            num(start + length)
+        );
+        graph += &f;
+        vlast = format!("vt{n}");
+    }
+
+    let mut mix = vec![alast.clone()];
+    for (n, m) in doc.music.iter().enumerate() {
+        let length = m.duration.min(total - m.start);
+        if length <= 0.05 || m.volume <= 0.001 {
+            continue;
+        }
+        if m.source_duration > 0.0 && m.offset + length > m.source_duration + 0.05 {
+            a.extend(args(["-stream_loop", "-1"]));
+        }
+        a.extend(args([
+            "-ss",
+            &num(m.offset.max(0.0)),
+            "-t",
+            &num(length + 0.2),
+            "-i",
+            &m.path,
+        ]));
+        let input = inputs;
+        inputs += 1;
+        let fade_in = m.fade_in.min(length / 2.0);
+        let fade_out = m.fade_out.min(length / 2.0);
+        let delay = (m.start.max(0.0) * 1000.0).round() as i64;
+        let mut f = format!(
+            "[{input}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+             asetpts=PTS-STARTPTS,atrim=duration={},volume={}",
+            num(length),
+            num(m.volume)
+        );
+        if fade_in > 0.01 {
+            let _ = write!(f, ",afade=t=in:st=0:d={}", num(fade_in));
+        }
+        if fade_out > 0.01 {
+            let _ = write!(
+                f,
+                ",afade=t=out:st={}:d={}",
+                num(length - fade_out),
+                num(fade_out)
+            );
+        }
+        let _ = write!(f, ",adelay={delay}:all=1[m{n}];");
+        graph += &f;
+        mix.push(format!("m{n}"));
+    }
+    if mix.len() > 1 {
+        for l in &mix {
+            let _ = write!(graph, "[{l}]");
+        }
+        let _ = write!(
+            graph,
+            "amix=inputs={}:normalize=0:duration=first,volume={},alimiter=limit=0.97:level=0[aout];",
+            mix.len(),
+            num(doc.master_volume)
+        );
+    } else {
+        let _ = write!(
+            graph,
+            "[{alast}]volume={},alimiter=limit=0.97:level=0[aout];",
+            num(doc.master_volume)
+        );
+    }
+    let _ = write!(graph, "[{vlast}]format=yuv420p,setsar=1[vout]");
+
+    a.extend(args(["-filter_complex", &graph]));
+    a.extend(args(["-map", "[vout]", "-map", "[aout]"]));
+    a.extend(args(["-t", &num(total), "-r", &rate]));
+    a.extend(encoder.arguments(video_kbps(doc, s)));
+    a.extend(args(["-g", &format!("{}", fps.round().max(1.0) as u32)]));
+    a.extend(args([
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-color_range",
+        "tv",
+    ]));
+    if s.format == Format::Webm {
+        a.extend(args(["-c:a", "libopus", "-b:a", "160k", "-f", "webm"]));
+    } else {
+        a.extend(args([
+            "-c:a",
+            "aac",
+            "-b:a",
+            &format!("{AUDIO_KBPS}k"),
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ]));
+    }
+    a.push(out.to_string_lossy().into_owned());
+    Ok(Plan {
+        args: a,
+        duration: total,
+        fps,
+    })
+}
+
+fn crop_only(c: &TimelineClip) -> String {
+    if c.crop.w > 0.9995 && c.crop.h > 0.9995 {
+        return String::new();
+    }
+    format!(
+        "crop=w=iw*{:.5}:h=ih*{:.5}:x=iw*{:.5}:y=ih*{:.5}:exact=0,",
+        c.crop.w, c.crop.h, c.crop.x, c.crop.y
+    )
+}
+
+fn covers(c: &TimelineClip, fw: u32, fh: u32) -> bool {
+    let p = placement(c, fw, fh);
+    p.x <= 1 && p.y <= 1 && p.x + p.w >= fw as i64 - 1 && p.y + p.h >= fh as i64 - 1
+}
+
+fn tempo_chain(speed: f64) -> Vec<f64> {
+    let mut s = speed.clamp(0.05, 16.0);
+    let mut out = Vec::new();
+    if (s - 1.0).abs() < 0.001 {
+        return out;
+    }
+    while s > 2.0 {
+        out.push(2.0);
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        out.push(0.5);
+        s /= 0.5;
+    }
+    out.push(s);
+    out
+}
+
+pub fn run(
+    tools: &Tools,
+    doc: &ProjectDoc,
+    s: &ExportSettings,
+    texts: &[RenderedText],
+    out: &Path,
+    cancel: &CancelToken,
+    mut on_progress: impl FnMut(f64, Progress),
+) -> Result<Encoder> {
+    let sources = doc.clips.iter().map(|c| &c.path);
+    for path in sources.chain(doc.music.iter().map(|m| &m.path)) {
+        if !Path::new(path).is_file() {
+            bail!("A source file is missing: {path}");
+        }
+    }
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut name = out.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    let part = out.with_file_name(name);
+
+    let mut attempt = |encoder: Encoder| -> Result<()> {
+        let plan = plan(doc, s, texts, &encoder, &part)?;
+        log::info!("export {} with {}", out.display(), encoder.name);
+        run_with_progress(&tools.ffmpeg, &plan.args, cancel, |p| {
+            on_progress((p.seconds / plan.duration).clamp(0.0, 1.0), p)
+        })
+    };
+    let mut encoder = choose_encoder(tools, s);
+    let mut result = attempt(encoder);
+    if result.is_err() && encoder.hardware && !cancel.is_cancelled() {
+        log::warn!("{} failed, retrying in software", encoder.name);
+        encoder = match s.format {
+            Format::H264 => encoders::software(Codec::H264),
+            Format::Hevc => encoders::software(Codec::Hevc),
+            Format::Webm => encoders::software(Codec::Vp9),
+        };
+        result = attempt(encoder);
+    }
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    std::fs::rename(&part, out)?;
+    Ok(encoder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Crop, Transition};
+
+    fn clip(id: &str, len: f64) -> TimelineClip {
+        TimelineClip {
+            id: id.into(),
+            path: "x.mp4".into(),
+            width: 1920.0,
+            height: 1080.0,
+            fps: 60.0,
+            audio_tracks: 1,
+            start: 0.0,
+            end: len,
+            speed: 1.0,
+            volume: 1.0,
+            muted: false,
+            game_volume: 1.0,
+            mic_volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            crop: Crop::default(),
+            fit: Fit::Fit,
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            transition: Transition::default(),
+            color: Default::default(),
+        }
+    }
+
+    fn doc(clips: Vec<TimelineClip>) -> ProjectDoc {
+        ProjectDoc {
+            aspect: "16:9".into(),
+            background: Background::Black,
+            clips,
+            texts: vec![],
+            music: vec![],
+            master_volume: 1.0,
+            motion_blur: Default::default(),
+        }
+    }
+
+    #[test]
+    fn transitions_shorten_the_timeline() {
+        let mut b = clip("b", 4.0);
+        b.transition = Transition {
+            kind: "crossfade".into(),
+            duration: 1.0,
+        };
+        let d = doc(vec![clip("a", 4.0), b]);
+        assert!((d.duration() - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_transition_never_eats_more_than_half_a_clip() {
+        let mut b = clip("b", 1.0);
+        b.transition = Transition {
+            kind: "wipeLeft".into(),
+            duration: 5.0,
+        };
+        let d = doc(vec![clip("a", 4.0), b]);
+        assert_eq!(d.overlap(1), 0.5);
+    }
+
+    #[test]
+    fn placement_matches_fit_and_fill() {
+        let c = clip("a", 1.0);
+        assert_eq!(
+            placement(&c, 1080, 1920),
+            Placement {
+                x: 0,
+                y: 656,
+                w: 1080,
+                h: 608
+            }
+        );
+        let mut f = clip("a", 1.0);
+        f.fit = Fit::Fill;
+        let p = placement(&f, 1080, 1920);
+        assert_eq!((p.h, p.y), (1920, 0));
+        assert!(p.x < 0);
+    }
+
+    #[test]
+    fn speed_is_split_into_gentle_steps() {
+        assert!(tempo_chain(1.0).is_empty());
+        assert_eq!(tempo_chain(4.0), vec![2.0, 2.0]);
+        assert_eq!(tempo_chain(0.25), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn frame_sizes_name_the_short_side() {
+        let mut d = doc(vec![clip("a", 1.0)]);
+        assert_eq!(d.frame_size(1080), (1920, 1080));
+        d.aspect = "9:16".into();
+        assert_eq!(d.frame_size(1080), (1080, 1920));
+        d.aspect = "1:1".into();
+        assert_eq!(d.frame_size(720), (720, 720));
+    }
+
+    #[test]
+    fn motion_blur_blends_what_falls_into_one_frame() {
+        let mut fast = clip("a", 5.0);
+        fast.fps = 120.0;
+        let mut doc = doc(vec![fast]);
+        let c = doc.clips[0].clone();
+        assert_eq!(blend_filter(&doc, &c, 60.0), "");
+        doc.motion_blur.enabled = true;
+        assert_eq!(blend_filter(&doc, &c, 60.0), ",tmix=frames=2");
+        assert_eq!(blend_filter(&doc, &c, 30.0), ",tmix=frames=4");
+        doc.motion_blur.weighting = "smooth".into();
+        let f = blend_filter(&doc, &c, 30.0);
+        assert!(f.starts_with(",tmix=frames=4:weights='") && f.ends_with('\''), "{f}");
+        let mut slow = c.clone();
+        slow.fps = 60.0;
+        assert_eq!(blend_filter(&doc, &slow, 60.0), "");
+        assert_eq!(output_fps(&doc, &ExportSettings { resolution: 1080, fps: 0, format: Format::H264, quality: Quality::High, bitrate_kbps: 0, hardware: true }), 60.0);
+        assert_eq!(doc.motion_blur.frames(120.0, 2.0), 4);
+    }
+
+    #[test]
+    fn colour_changes_only_when_asked() {
+        let neutral = crate::project::ColorAdjust::default();
+        assert_eq!(color_filter(&neutral), "");
+        let mono = crate::project::ColorAdjust { saturation: 0.0, ..neutral };
+        let f = color_filter(&mono);
+        assert!(f.contains("u=128+(val-128)*0.00000:") && f.ends_with("v=128+(val-128)*0.00000"), "{f}");
+    }
+}

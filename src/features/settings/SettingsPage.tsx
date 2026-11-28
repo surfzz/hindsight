@@ -1,0 +1,53 @@
+import { Gauge, HardDrive, Info, Keyboard, Mic, SlidersHorizontal, Video } from "lucide-react";
+import type { ReactNode } from "react";
+import { useApp } from "@/app/store";
+import { cn } from "@/lib/cn";
+import { AboutTab } from "./AboutTab";
+import { AudioTab } from "./AudioTab";
+import { GeneralTab } from "./GeneralTab";
+import { HotkeysTab } from "./HotkeysTab";
+import { PerformanceTab } from "./PerformanceTab";
+import { RecordingTab } from "./RecordingTab";
+import { StorageTab } from "./StorageTab";
+
+const tabs: { id: string; label: string; icon: ReactNode; view: () => ReactNode }[] = [
+  { id: "general", label: "General", icon: <SlidersHorizontal />, view: () => <GeneralTab /> },
+  { id: "recording", label: "Recording", icon: <Video />, view: () => <RecordingTab /> },
+  { id: "audio", label: "Audio", icon: <Mic />, view: () => <AudioTab /> },
+  { id: "hotkeys", label: "Hotkeys", icon: <Keyboard />, view: () => <HotkeysTab /> },
+  { id: "storage", label: "Storage", icon: <HardDrive />, view: () => <StorageTab /> },
+  { id: "performance", label: "Performance", icon: <Gauge />, view: () => <PerformanceTab /> },
+  { id: "about", label: "About", icon: <Info />, view: () => <AboutTab /> },
+];
+
+export function SettingsPage() {
+  const tab = useApp((s) => s.settingsTab);
+  const go = useApp((s) => s.go);
+  const problems = useApp((s) => s.hotkeyProblems.filter((p) => !p.shared).length);
+  const current = tabs.find((t) => t.id === tab) ?? tabs[0];
+  return (
+    <div className="flex h-full">
+      <nav className="flex w-46 shrink-0 flex-col gap-0.5 px-2.5 pt-2 pb-5">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            aria-current={t.id === current.id ? "page" : undefined}
+            onClick={() => go("settings", t.id)}
+            className={cn(
+              "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors [&_svg]:size-4",
+              t.id === current.id ? "bg-raised font-medium" : "text-dim hover:bg-tint/5 hover:text-ink",
+            )}
+          >
+            {t.icon}
+            <span className="flex-1">{t.label}</span>
+            {t.id === "hotkeys" && problems > 0 && <span className="size-2 rounded-full bg-warn-dot" />}
+          </button>
+        ))}
+      </nav>
+      <div key={current.id} className="min-w-0 flex-1 animate-fade overflow-y-auto px-9 pt-2 pb-6">
+        <div className="mx-auto flex max-w-180 flex-col gap-7 pb-10">{current.view()}</div>
+      </div>
+    </div>
+  );
+}

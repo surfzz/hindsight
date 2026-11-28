@@ -1,0 +1,24 @@
+[package]
+name = "hindsight-media"
+description = "FFmpeg-backed media processing: probing, thumbnails, waveforms, trimming, export."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+]
+
+[dev-dependencies]
+serde_json.workspace = true

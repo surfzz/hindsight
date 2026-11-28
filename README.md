@@ -1,0 +1,171 @@
+# Hindsight
+
+A Windows desktop app for gamers: keeps the last moments of your game in memory, saves them
+with a hotkey, and lets you trim, combine, and export them without another program.
+
+![The Hindsight installer](docs/images/installer.png)
+
+## Download
+
+Get `Hindsight-Setup-1.0.0.exe` from [Releases](../../releases/latest), run it, and click
+Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
+"Windows protected your PC": click **More info**, then **Run anyway**.
+
+To check that your download is the real one, run this in PowerShell and compare the result with
+the SHA-256 on the release page:
+
+```powershell
+Get-FileHash .\Hindsight-Setup-1.0.0.exe
+```
+
+## Is it safe?
+
+The source is here so anyone can check. In short:
+
+* **No network code.** The app includes no networking library, so it cannot send or receive
+  anything. Open Resource Monitor, Network tab, while it runs: Hindsight has no connections.
+* **No keylogging.** It only looks at the keys of your own hotkeys. Nothing is stored or sent.
+* **Nothing injected into games.** It records with Windows Graphics Capture, the interface
+  Snipping Tool and Teams use. See [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.md).
+* **Your clips stay on your PC.** There is no account and no cloud.
+
+* **Instant replay**: the last 15, 30, 60, 90, or 120 seconds, saved in about 0.2 s without
+  re-encoding.
+* **No repeated footage**: save 30 seconds, press again 5 seconds later, and the second clip is the
+  5 seconds since. Can be turned off in Settings.
+* **Manual recording** with pause and crash-safe files.
+* **Audio tracks** as you like them: a mix plus desktop and microphone, just those two, or one. The
+  editor rebalances two- and three-track files, from other recorders too.
+* **Volume per program**: make Discord or Spotify quieter or silent in your clips, and if you
+  like in your ears too. Needs Windows 10 version 2004 or newer for the recording part.
+* **Read text** from a clip: pause, press T, drag over a username or ID, copy it. Uses Windows' own
+  OCR, on your PC.
+* **Capture that heals itself**: if pictures stop coming, turn black, or the display changes, the
+  capture is reopened without losing the replay, and the log says why.
+* **Make clips smaller**: one click, or automatically after a few days, re-encodes clips with AV1
+  (HEVC on older cards) on the graphics card at about half the size, looking the same.
+* **Zoom while watching**: scroll over a clip to zoom in where the cursor is, drag to look around,
+  0 to go back.
+* **Library** with search, filters, favorites, collections, hover previews, and import.
+* **Timeline editor**: trim, split, reorder, transitions, fades, speed, crop, color (brightness,
+  contrast, saturation, looks), motion blur from blended frames, text, music, undo,
+  in 16:9, 9:16, and 1:1.
+* **Export** to MP4 (H.264, HEVC) or WebM up to 4K, on the graphics card where possible.
+* **Trash button on every clip**: one click moves it to the Recycle Bin, with Undo.
+* **Offline**: no account, no internet. Hindsight never connects to the network, and your clips
+  never leave your PC.
+* **No administrator rights**: it installs for your Windows account only.
+
+How it is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+What it costs while gaming, measured: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+What it does and does not do around games: [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.md).
+
+## Using it
+
+1. Run the installer and click Install.
+2. Start a game. With **Active game** selected (the default), capture begins by itself.
+3. Press **Alt+F8** after a good moment. The clip is in My Clips.
+
+| Default hotkey | Action |
+| --- | --- |
+| Alt+F8 | Save replay |
+| Alt+F7 | Start or stop recording |
+| Alt+F6 | Pause or resume recording |
+| Alt+F11 | Mute or unmute microphone |
+| Alt+F12 | Open Hindsight |
+
+Closing the window keeps capture running in the tray. Quit from the tray icon. To have it ready
+after every restart, turn on **Start with Windows** in Settings, in the tray menu, or in the
+menu at the top left.
+
+In the editor: Space plays, S splits, T adds text, M mutes, Del deletes, ←/→ steps frames
+(Shift for ten), Ctrl+Z/Y undoes and redoes, Ctrl+wheel zooms the timeline, Ctrl+E exports.
+In the player: I and O set the trim points, comma and period step frames.
+
+## Requirements
+
+Windows 10 1903 or newer (Windows 11 recommended: no capture border, lower capture overhead),
+and WebView2, which Windows 11 includes. For hardware encoding: an NVIDIA GTX 600, AMD GCN, or
+Intel 6th generation GPU or newer, with a current driver. Without one, the CPU is used.
+
+## Building
+
+Install once:
+
+| Dependency | Why | Get it |
+| --- | --- | --- |
+| Node.js 22+ | Builds the interface | `winget install OpenJS.NodeJS` |
+| Rust (GNU toolchain) | Builds everything else | rustup, host `x86_64-pc-windows-gnu` |
+| WinLibs GCC | Linker and C compiler | `winget install BrechtSanders.WinLibs.POSIX.UCRT` |
+| FFmpeg 9.1 | Bundled for import and export | `.\scripts\fetch-ffmpeg.ps1` |
+
+The Microsoft toolchain (Visual Studio C++ workload, host `x86_64-pc-windows-msvc`) works too.
+
+```powershell
+npm install
+.\scripts\fetch-ffmpeg.ps1
+. .\scripts\env.ps1          # PATH, and a build folder without spaces (windres needs that)
+npm run app                  # development
+npm run package              # release\Hindsight-Setup-<version>.exe
+```
+
+The license allows building only to check that the source matches the official release.
+
+Tests and checks:
+
+```powershell
+cargo test --workspace
+npm run typecheck
+cargo run --release -p hindsight-media --example export_smoke -- a.mp4 b.mp4 outdir
+python scripts\verify_capture.py <ffmpeg.exe> <recording of bench-game.mp4>
+python scripts\verify_audio.py <ffmpeg.exe> <recording of a steady tone.mp4>
+python scripts\benchmark.py <dir with bench-game and engine-cli> result.json
+```
+
+`HINDSIGHT_HOME` points the app at another data folder. Building with `--features e2e` and
+setting `HINDSIGHT_DEBUG_PORT` lets tests drive the window; installers never include it.
+
+## Layout
+
+```
+crates/engine        capture, encoding, audio, replay buffer, MP4 writing. No UI, no FFmpeg.
+crates/media         everything that runs FFmpeg
+crates/store         SQLite library, projects, settings
+crates/setup         the installer and uninstaller
+src-tauri            the app: commands, capture control, tray, hotkeys, overlay, exports
+src                  React interface, one folder per feature
+scripts              toolchain, installer build, benchmark, verification
+```
+
+## Known limits
+
+* **Exclusive fullscreen**: borderless and Windows 11 "optimized" fullscreen work. A few old
+  games with true exclusive fullscreen cannot be captured as a window; use Monitor mode.
+* **No game hooking, on purpose**: it would be a little cheaper, but injecting code into games
+  risks anti-cheat bans. See [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.md).
+* **Unknown fullscreen programs** count as games after four seconds, or twenty while another game
+  is being captured, so that screenshot tools do not throw the replay away.
+* **HDR** games are captured in SDR.
+* **Imported files with two audio tracks** are taken to be desktop and microphone, as NVIDIA records
+  them. If the first is already a mix, turn the second down in the editor.
+* **The clip sound** stays out of recordings. The exceptions: an output device chosen by hand, and
+  Windows versions before 2004.
+* **Desktop Duplication** (the fallback method) does not include the hardware cursor.
+* **Programs that start playing** while some programs have their own volume are picked up within
+  half a second; that first half second is not in the clip. Windows' own sounds are left out then.
+* **Motion blur** blends the frames that were recorded; it does not invent new ones in between, as
+  tools with AI interpolation do. 120 FPS clips blend 2 frames at 60 FPS and 4 at 30; 60 FPS clips
+  need a 30 FPS export. The preview while playing is an approximation, the export is exact.
+* **Read text** reports how well three reads agree as its confidence, because Windows' OCR gives
+  none. Without an OCR language installed in Windows it cannot read; there is no Tesseract fallback.
+* **Games running as administrator** may swallow hotkeys unless Hindsight runs as administrator.
+* **AMD and Intel encoders** use the same code path as NVIDIA's but have not been tested on real
+  hardware yet.
+* **GPL**: the bundled FFmpeg is a separate program under the GPL, and its license file is
+  installed next to it.
+
+## License
+
+Source available, all rights reserved. You may read the code and install and use the official
+release. You may not copy, modify, or redistribute the code or the program. The full terms are in
+[LICENSE](LICENSE).

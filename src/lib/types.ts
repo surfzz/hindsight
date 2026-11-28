@@ -1,0 +1,410 @@
+export type CaptureState =
+  | "off"
+  | "waiting"
+  | "starting"
+  | "buffering"
+  | "recording"
+  | "paused"
+  | "error";
+
+export interface SessionInfo {
+  encoder: string;
+  hardware: boolean;
+  codec: "h264" | "hevc";
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  capture: string;
+  gpu: string;
+  audioTracks: string[];
+}
+
+export interface RecordingStatus {
+  path: string;
+  seconds: number;
+  paused: boolean;
+  bytes: number;
+}
+
+export interface Status {
+  state: CaptureState;
+  backgroundCapture: boolean;
+  replaySeconds: number;
+  target: { kind: "game" | "window" | "monitor"; name: string; game: string | null } | null;
+  message: string | null;
+  session: SessionInfo | null;
+  recording: RecordingStatus | null;
+  micEnabled: boolean;
+  micMuted: boolean;
+  buffered: number;
+  saving: boolean;
+}
+
+export interface EngineStats {
+  captured: number;
+  encoded: number;
+  repeated: number;
+  droppedEncoder: number;
+  droppedLate: number;
+  videoBytes: number;
+  audioBytes: number;
+  frameCpuUs: number;
+  desktopLevel: number;
+  micLevel: number;
+}
+
+export interface LiveStats {
+  status: Status;
+  stats: EngineStats | null;
+  bufferBytes: number;
+  bufferMemoryBytes: number;
+  uptime: number;
+}
+
+export type ClipKind = "clip" | "recording" | "import" | "export";
+
+export interface Clip {
+  id: number;
+  path: string;
+  name: string;
+  kind: ClipKind;
+  game: string | null;
+  createdAt: number;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  size: number;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  audioTracks: number;
+  favorite: boolean;
+  trimInMs: number | null;
+  trimOutMs: number | null;
+  projectId: number | null;
+  probed: boolean;
+  collections: number[];
+  token: string;
+  missing: boolean;
+}
+
+export type ClipSort = "newest" | "oldest" | "longest" | "shortest" | "name" | "largest";
+
+export interface ClipFilter {
+  kinds?: ClipKind[];
+  search?: string;
+  game?: string | null;
+  favorites?: boolean;
+  collection?: number | null;
+  sort?: ClipSort;
+  limit?: number | null;
+}
+
+export interface Deleted {
+  count: number;
+  undo: number | null;
+  errors: string[];
+}
+
+export interface StartupState {
+  registered: boolean;
+  blocked: boolean;
+}
+
+export interface Collection {
+  id: number;
+  name: string;
+  count: number;
+}
+
+export interface LibraryStats {
+  totalBytes: number;
+  clipCount: number;
+  clipBytes: number;
+  recordingCount: number;
+  recordingBytes: number;
+  exportCount: number;
+  exportBytes: number;
+  importCount: number;
+  games: string[];
+}
+
+export interface StorageInfo {
+  library: LibraryStats;
+  libraryDir: string;
+  diskFree: number;
+  diskTotal: number;
+  cacheBytes: number;
+  limitBytes: number;
+  cleanupCount: number;
+  cleanupBytes: number;
+}
+
+export interface Monitor {
+  device: string;
+  name: string;
+  width: number;
+  height: number;
+  refresh: number;
+  primary: boolean;
+}
+
+export interface AppWindow {
+  hwnd: number;
+  title: string;
+  app: string;
+  exe: string;
+  pid: number;
+  width: number;
+  height: number;
+  fullscreen: boolean;
+  minimized: boolean;
+  isGame: boolean;
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface EncoderInfo {
+  name: string;
+  label: string;
+  vendor: "nvidia" | "amd" | "intel" | "software" | "other";
+  codec: "h264" | "hevc";
+  hardware: boolean;
+}
+
+export type Preset = "performance" | "balanced" | "quality" | "custom";
+
+export interface AppRule {
+  exe: string;
+  name: string;
+  volume: number;
+  muted: boolean;
+  live: boolean;
+  before: [number, boolean] | null;
+}
+
+export interface ShrinkSummary {
+  shrunk: number;
+  skipped: number;
+  savedBytes: number;
+  failed: string[];
+}
+
+export interface ShrinkInfo {
+  encoder: string | null;
+  candidates: number;
+  candidateBytes: number;
+}
+
+export interface ShrinkProgress {
+  done: number;
+  total: number;
+  savedBytes: number;
+  name: string;
+}
+
+export interface TextRead {
+  text: string;
+  lines: number;
+  confidence: number;
+  thumbnail: string;
+  language: string;
+}
+
+export interface AudioApp {
+  exe: string;
+  name: string;
+  icon: string | null;
+  playing: boolean;
+  present: boolean;
+}
+
+export interface AudioApps {
+  apps: AudioApp[];
+  perApp: boolean;
+}
+
+export interface Settings {
+  general: {
+    launchOnStartup: boolean;
+    startMinimized: boolean;
+    closeToTray: boolean;
+    theme: "charcoal" | "midnight" | "slate" | "white" | "pink";
+    accent: "white" | "black" | "blue" | "violet" | "teal" | "rose" | "red" | "amber";
+    soundOnClip: boolean;
+    soundVolume: number;
+    overlayOnClip: boolean;
+    showPerformance: boolean;
+  };
+  recording: {
+    backgroundCapture: boolean;
+    mode: "auto" | "monitor" | "window";
+    monitor: string | null;
+    window: { exe: string; title: string } | null;
+    replaySeconds: number;
+    freshClips: boolean;
+    preset: Preset;
+    resolution: number;
+    fps: number;
+    codec: "h264" | "hevc";
+    encoder: "auto" | "nvidia" | "amd" | "intel" | "software";
+    autoBitrate: boolean;
+    bitrateKbps: number;
+    qualityVsSpeed: number;
+    method: "auto" | "wgc" | "dda";
+    cursor: boolean;
+  };
+  audio: {
+    desktop: boolean;
+    desktopSource: "system" | "game";
+    outputDevice: string | null;
+    desktopGain: number;
+    microphone: boolean;
+    micDevice: string | null;
+    micGain: number;
+    tracks: "mix" | "all" | "two";
+    bitrateKbps: number;
+    apps: AppRule[];
+  };
+  hotkeys: Record<HotkeyAction, string>;
+  storage: {
+    libraryDir: string;
+    maxGb: number;
+    autoCleanup: boolean;
+    cleanupDays: number;
+    cleanupRecordings: boolean;
+    keepFavorites: boolean;
+    bufferStorage: "auto" | "memory" | "disk";
+    bufferMaxMb: number;
+    shrinkAfterDays: number;
+  };
+  onboarded: boolean;
+  version: number;
+}
+
+export type HotkeyAction =
+  | "saveReplay"
+  | "toggleRecording"
+  | "pauseRecording"
+  | "openApp"
+  | "toggleMic";
+
+export interface HotkeyProblem {
+  action: HotkeyAction;
+  combo: string;
+  reason: string;
+  shared: boolean;
+}
+
+export interface MediaInfo {
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  size: number;
+  container: string;
+  videoCodec: string | null;
+  pixelFormat: string | null;
+  audioCodec: string | null;
+  audioTracks: number;
+}
+
+export interface PreparedMedia {
+  token: string;
+  path: string;
+  name: string;
+  info: MediaInfo;
+  proxied: boolean;
+}
+
+export interface ProjectSummary {
+  id: number;
+  name: string;
+  durationMs: number;
+  clipCount: number;
+  coverClip: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectRecord extends ProjectSummary {
+  doc: unknown;
+}
+
+export type ExportFormat = "h264" | "hevc" | "webm";
+export type ExportQuality = "low" | "medium" | "high" | "custom";
+
+export interface ExportSettings {
+  resolution: number;
+  fps: number;
+  format: ExportFormat;
+  quality: ExportQuality;
+  bitrateKbps: number;
+  hardware: boolean;
+}
+
+export interface ExportEstimate {
+  bytes: number;
+  kbps: number;
+  fps: number;
+  width: number;
+  height: number;
+  duration: number;
+  encoder: string;
+  hardware: boolean;
+}
+
+export interface TextImage {
+  id: string;
+  image: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ExportJob {
+  id: number;
+  name: string;
+  path: string;
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  paused: boolean;
+  progress: number;
+  fps: number;
+  speed: number;
+  remaining: number | null;
+  bytes: number;
+  encoder: string;
+  error: string | null;
+  clipId: number | null;
+}
+
+export interface PerfSample {
+  cpuCore: number;
+  cpuUi: number;
+  memoryCore: number;
+  memoryUi: number;
+  gpu3d: number | null;
+  gpuEncode: number | null;
+  processes: number;
+}
+
+export interface AppInfo {
+  logDir: string;
+  version: string;
+  ffmpeg: string | null;
+  libraryDir: string;
+  exportsDir: string;
+  dataDir: string;
+}
+
+export interface Notice {
+  level: "info" | "success" | "error";
+  title: string;
+  detail: string | null;
+}

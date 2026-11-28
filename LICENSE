@@ -1,0 +1,57 @@
+Hindsight License (All Rights Reserved)
+
+Copyright (c) 2026 Hindsight. All rights reserved.
+
+The source code of Hindsight is published so that anyone can read it and check what the
+program does. Publishing it does not make Hindsight open source software, and it does not
+give you any right except those listed in section 1. Everything that is not expressly
+permitted is prohibited.
+
+1. What you may do
+
+   a. Read the source code.
+   b. Download the official installer from the official releases of this repository, and
+      install and use Hindsight on computers you own or control, free of charge. Videos you
+      record or export with Hindsight are yours.
+   c. Compile an unmodified copy of the source code on your own computer, only to check that
+      it matches the official release. You may not use, keep, or share what you compile.
+
+2. What you may not do
+
+   Unless the copyright holder has given you written permission, you may not:
+
+   a. copy, reproduce, or mirror the source code or any program file, in whole or in part,
+      except as section 1 allows;
+   b. modify, adapt, translate, decompile, or create derivative works of the source code or
+      of any program file;
+   c. distribute, publish, upload, sublicense, sell, rent, lend, or otherwise make available
+      the source code, the installer, or any program file, whether original or modified;
+   d. use any part of the source code, its assets, or its design in another project;
+   e. remove or change this license, any copyright notice, or the Hindsight name or logo;
+   f. use the name Hindsight or its logo for another product or for a modified version.
+
+3. Forks on GitHub
+
+   GitHub's Terms of Service let users view and fork public repositories on GitHub. A fork is
+   allowed only as far as those terms require. It gives you no other right, and it may not be
+   modified, compiled for use, or distributed.
+
+4. Third-party components
+
+   Hindsight includes or uses software made by others, each under its own license. Among them
+   are FFmpeg, which is a separate program licensed under the GNU General Public License and
+   ships with its license file, Microsoft Edge WebView2, and the libraries listed in
+   Cargo.lock and package-lock.json. This license does not apply to those components. Their
+   own licenses do.
+
+5. No warranty
+
+   Hindsight is provided "as is", without warranty of any kind, express or implied, including
+   the warranties of merchantability, fitness for a particular purpose, and non-infringement.
+   In no event shall the copyright holder be liable for any claim, damages, or other liability
+   arising from, out of, or in connection with Hindsight or its use.
+
+6. Termination
+
+   If you break any term of this license, every right it gives you ends at once, and you must
+   delete every copy you made.

@@ -1,0 +1,328 @@
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    #[serde(default)]
+    pub version: u32,
+    pub general: General,
+    pub recording: Recording,
+    pub audio: Audio,
+    pub hotkeys: Hotkeys,
+    pub storage: Storage,
+    pub onboarded: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            general: General::default(),
+            recording: Recording::default(),
+            audio: Audio::default(),
+            hotkeys: Hotkeys::default(),
+            storage: Storage::default(),
+            onboarded: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn upgraded(mut self) -> Self {
+        if self.version < 1 {
+            if self.storage.buffer_storage == "memory" {
+                self.storage.buffer_storage = "auto".into();
+            }
+        }
+        if self.version < 2 && !self.audio.separate_tracks {
+            self.audio.tracks = "mix".into();
+        }
+        self.version = VERSION;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct General {
+    pub launch_on_startup: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub theme: String,
+    pub accent: String,
+    pub sound_on_clip: bool,
+    pub sound_volume: u32,
+    pub overlay_on_clip: bool,
+    pub show_performance: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            launch_on_startup: false,
+            start_minimized: true,
+            close_to_tray: true,
+            theme: "charcoal".into(),
+            accent: "blue".into(),
+            sound_on_clip: true,
+            sound_volume: 50,
+            overlay_on_clip: true,
+            show_performance: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    #[default]
+    Auto,
+    Monitor,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    Performance,
+    #[default]
+    Balanced,
+    Quality,
+    Custom,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WindowChoice {
+    pub exe: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Recording {
+    pub background_capture: bool,
+    pub mode: CaptureMode,
+    pub monitor: Option<String>,
+    pub window: Option<WindowChoice>,
+    pub replay_seconds: u32,
+    pub fresh_clips: bool,
+    pub preset: Preset,
+    pub resolution: u32,
+    pub fps: u32,
+    pub codec: String,
+    pub encoder: String,
+    pub auto_bitrate: bool,
+    pub bitrate_kbps: u32,
+    pub quality_vs_speed: u32,
+    pub method: String,
+    pub cursor: bool,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            background_capture: true,
+            mode: CaptureMode::Auto,
+            monitor: None,
+            window: None,
+            replay_seconds: 60,
+            fresh_clips: true,
+            preset: Preset::Balanced,
+            resolution: 1440,
+            fps: 60,
+            codec: "h264".into(),
+            encoder: "auto".into(),
+            auto_bitrate: true,
+            bitrate_kbps: 20_000,
+            quality_vs_speed: 50,
+            method: "auto".into(),
+            cursor: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Audio {
+    pub desktop: bool,
+    pub desktop_source: String,
+    pub output_device: Option<String>,
+    pub desktop_gain: f32,
+    pub microphone: bool,
+    pub mic_device: Option<String>,
+    pub mic_gain: f32,
+    pub tracks: String,
+    #[serde(skip_serializing)]
+    pub separate_tracks: bool,
+    pub bitrate_kbps: u32,
+    pub apps: Vec<AppRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppRule {
+    pub exe: String,
+    pub name: String,
+    pub volume: u32,
+    pub muted: bool,
+    pub live: bool,
+    pub before: Option<(u32, bool)>,
+}
+
+impl Default for AppRule {
+    fn default() -> Self {
+        Self {
+            exe: String::new(),
+            name: String::new(),
+            volume: 100,
+            muted: false,
+            live: false,
+            before: None,
+        }
+    }
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            desktop_source: "system".into(),
+            output_device: None,
+            desktop_gain: 1.0,
+            microphone: false,
+            mic_device: None,
+            mic_gain: 1.0,
+            tracks: "all".into(),
+            separate_tracks: true,
+            bitrate_kbps: 192,
+            apps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hotkeys {
+    pub save_replay: String,
+    pub toggle_recording: String,
+    pub pause_recording: String,
+    pub open_app: String,
+    pub toggle_mic: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            save_replay: "Alt+F8".into(),
+            toggle_recording: "Alt+F7".into(),
+            pause_recording: "Alt+F6".into(),
+            open_app: "Alt+F12".into(),
+            toggle_mic: "Alt+F11".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Storage {
+    pub library_dir: String,
+    pub max_gb: u32,
+    pub auto_cleanup: bool,
+    pub cleanup_days: u32,
+    pub cleanup_recordings: bool,
+    pub keep_favorites: bool,
+    pub buffer_storage: String,
+    pub buffer_max_mb: u32,
+    pub shrink_after_days: u32,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self {
+            library_dir: String::new(),
+            max_gb: 100,
+            auto_cleanup: false,
+            cleanup_days: 0,
+            cleanup_recordings: false,
+            keep_favorites: true,
+            buffer_storage: "auto".into(),
+            shrink_after_days: 0,
+            buffer_max_mb: 1024,
+        }
+    }
+}
+
+impl Recording {
+    pub fn bitrate_for(&self, width: u32, height: u32) -> u32 {
+        if !self.auto_bitrate {
+            return self.bitrate_kbps.clamp(1_000, 200_000);
+        }
+        let pixels = (width as f64 * height as f64) / (1920.0 * 1080.0);
+        let rate = self.fps as f64 / 60.0;
+        let factor = match self.preset {
+            Preset::Performance => 0.75,
+            Preset::Balanced => 1.0,
+            Preset::Quality => 1.9,
+            Preset::Custom => 1.0 + self.quality_vs_speed as f64 / 100.0 * 0.6,
+        };
+        let codec = if self.codec == "hevc" { 0.7 } else { 1.0 };
+        let kbps = 18_000.0 * pixels.powf(0.8) * rate.powf(0.5) * factor * codec;
+        ((kbps / 500.0).round() as u32 * 500).clamp(2_000, 150_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let s: Settings =
+            serde_json::from_str(r#"{"recording":{"fps":120},"unknown":{"x":1}}"#).unwrap();
+        assert_eq!(s.recording.fps, 120);
+        assert_eq!(s.recording.replay_seconds, 60);
+        assert!(!s.audio.microphone);
+        assert_eq!(s.version, 0);
+    }
+
+    #[test]
+    fn the_old_buffer_default_is_replaced_once() {
+        let old: Settings = serde_json::from_str(r#"{"storage":{"bufferStorage":"memory"}}"#).unwrap();
+        let mut s = old.upgraded();
+        assert_eq!(s.storage.buffer_storage, "auto");
+        s.storage.buffer_storage = "memory".into();
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(again.upgraded().storage.buffer_storage, "memory");
+    }
+
+    #[test]
+    fn the_old_track_switch_is_understood() {
+        let load = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upgraded();
+        assert_eq!(load(r#"{"audio":{"separateTracks":true}}"#).audio.tracks, "all");
+        assert_eq!(load(r#"{"audio":{"separateTracks":false}}"#).audio.tracks, "mix");
+        let mut s = Settings::default();
+        s.audio.tracks = "two".into();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("separateTracks"));
+        assert_eq!(load(&json).audio.tracks, "two");
+    }
+
+    #[test]
+    fn auto_bitrate_scales_with_the_picture() {
+        let r = Recording::default();
+        assert_eq!(r.bitrate_for(1920, 1080), 18_000);
+        let qhd = r.bitrate_for(2560, 1440);
+        assert!((26_000..32_000).contains(&qhd), "{qhd}");
+        let perf = Recording {
+            preset: Preset::Performance,
+            ..Default::default()
+        };
+        assert!(perf.bitrate_for(1920, 1080) < 18_000);
+        let fast = Recording { fps: 120, ..Default::default() };
+        let k = fast.bitrate_for(2560, 1440) as f64 / qhd as f64;
+        assert!((1.35..1.45).contains(&k), "{k}");
+    }
+}
