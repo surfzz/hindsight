@@ -3,6 +3,7 @@
 A Windows desktop app for gamers: keeps the last moments of your game in memory, saves them
 with a hotkey, and lets you trim, combine, and export them without another program.
 
+[![Downloads](https://img.shields.io/github/downloads/surfzz/hindsight/total?label=Downloads&color=4C7DFF&style=for-the-badge)](../../releases/latest)
 [![Support me on Ko-fi](https://img.shields.io/badge/Support%20me%20on-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white&style=for-the-badge)](https://ko-fi.com/srfzz)
 
 ![Hindsight](docs/images/app.png)
