@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { applyTheme } from "@/lib/theme";
 import { api, errorText } from "@/lib/api";
 import type { ExportJob, HotkeyProblem, Settings, Status } from "@/lib/types";
 
@@ -60,10 +61,7 @@ export const useApp = create<AppStore>((set, get) => ({
 
   settings: null,
   setSettings: (settings) => {
-    const { theme } = settings.general;
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.dataset.scheme = theme === "white" || theme === "pink" ? "light" : "dark";
-    document.documentElement.dataset.accent = settings.general.accent;
+    applyTheme(settings.general);
     set({ settings });
   },
   patchSettings: (recipe) => {

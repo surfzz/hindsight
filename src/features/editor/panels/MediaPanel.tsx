@@ -18,7 +18,7 @@ const AUDIO = ["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac", "wma", "mp4"];
 export function MediaPanel() {
   const [tab, setTab] = useState<"clips" | "text" | "music">("clips");
   return (
-    <aside className="flex h-full w-full flex-col border-r border-line bg-panel">
+    <aside className="flex h-full w-full flex-col border-r border-line panel-fill">
       <div className="p-3 pb-2">
         <Segmented
           label="Media"

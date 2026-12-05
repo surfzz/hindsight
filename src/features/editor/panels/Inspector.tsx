@@ -45,7 +45,7 @@ export function Inspector() {
   return (
     <aside
       key={selection?.id ?? "project"}
-      className="h-full w-full overflow-y-auto border-l border-line bg-panel"
+      className="h-full w-full overflow-y-auto border-l border-line panel-fill"
     >
       {clip ? (
         <ClipInspector clip={clip} />

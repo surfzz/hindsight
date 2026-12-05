@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Slider } from "@/components/ui/form";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { GRADIENTS, gradientOf } from "@/lib/theme";
 import type { Settings } from "@/lib/types";
 import { Group, Row, SaveLocation, Toggle, useSettings } from "./parts";
 
@@ -29,6 +30,73 @@ const ACCENTS: {
   { value: "red", label: "Red", color: "#e5262b" },
   { value: "amber", label: "Amber", color: "#f0a63c" },
 ];
+
+function GradientEditor() {
+  const [s, patch] = useSettings();
+  const g = s.general;
+  const set = (from: string, to: string, angle: number) =>
+    patch((d) => {
+      d.general.gradientFrom = from;
+      d.general.gradientTo = to;
+      d.general.gradientAngle = angle;
+    });
+  return (
+    <Row label="Gradient" stacked>
+      <div className="flex w-full flex-col gap-3">
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Gradient presets">
+          {GRADIENTS.map((p) => {
+            const chosen = p.from === g.gradientFrom && p.to === g.gradientTo && p.angle === g.gradientAngle;
+            return (
+              <button
+                key={p.label}
+                type="button"
+                role="radio"
+                aria-checked={chosen}
+                aria-label={p.label}
+                title={p.label}
+                onClick={() => set(p.from, p.to, p.angle)}
+                className={cn(
+                  "h-8 w-12 rounded-md ring-1 transition-shadow",
+                  chosen ? "ring-2 ring-accent-fg" : "ring-tint/20 hover:ring-tint/40",
+                )}
+                style={{ background: `linear-gradient(${p.angle}deg, ${p.from}, ${p.to})` }}
+              />
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-4">
+          <ColorField label="From" value={g.gradientFrom} onChange={(v) => set(v, g.gradientTo, g.gradientAngle)} />
+          <ColorField label="To" value={g.gradientTo} onChange={(v) => set(g.gradientFrom, v, g.gradientAngle)} />
+          <span className="text-sm text-dim">Angle</span>
+          <Slider
+            label="Gradient angle"
+            min={0}
+            max={360}
+            step={5}
+            value={g.gradientAngle}
+            onChange={(v) => set(g.gradientFrom, g.gradientTo, v)}
+            className="max-w-48"
+          />
+          <span className="num w-10 text-right text-sm text-dim">{g.gradientAngle}°</span>
+        </div>
+      </div>
+    </Row>
+  );
+}
+
+function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="flex items-center gap-2 text-sm text-dim">
+      {label}
+      <input
+        type="color"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-10 cursor-pointer rounded-md border border-line bg-raised p-0.5"
+      />
+    </label>
+  );
+}
 
 export function GeneralTab() {
   const [s, patch] = useSettings();
@@ -87,7 +155,7 @@ export function GeneralTab() {
 
       <Group title="Appearance">
         <Row label="Theme" stacked>
-          <div className="grid w-full grid-cols-5 gap-2.5" role="radiogroup" aria-label="Theme">
+          <div className="grid w-full grid-cols-6 gap-2.5" role="radiogroup" aria-label="Theme">
             {THEMES.map((t) => (
               <button
                 key={t.value}
@@ -119,8 +187,30 @@ export function GeneralTab() {
                 <span className="block px-2.5 py-1.5 text-sm">{t.label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={g.theme === "gradient"}
+              onClick={() =>
+                patch((d) => {
+                  d.general.theme = "gradient";
+                })
+              }
+              className={cn(
+                "overflow-hidden rounded-lg border text-left transition-colors",
+                g.theme === "gradient" ? "border-accent-fg" : "border-line hover:border-line-strong",
+              )}
+            >
+              <span className="flex h-16 p-1" style={{ background: gradientOf(g).css }}>
+                <span className="relative flex-1 rounded-md bg-black/45">
+                  <span className="absolute inset-x-3 bottom-2 h-5 rounded-sm bg-white/12" />
+                </span>
+              </span>
+              <span className="block px-2.5 py-1.5 text-sm">Gradient</span>
+            </button>
           </div>
         </Row>
+        {g.theme === "gradient" && <GradientEditor />}
         <Row label="Accent color">
           <div className="flex gap-2" role="radiogroup" aria-label="Accent color">
             {ACCENTS.map((a) => (

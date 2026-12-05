@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 
+#[derive(Clone)]
 pub struct Frame {
     pub texture: ID3D11Texture2D,
     pub size: (u32, u32),
@@ -30,6 +31,9 @@ pub trait FrameSource: Send {
     }
     fn name(&self) -> &'static str;
     fn lose(&mut self) {}
+    fn keeps_latest(&self) -> bool {
+        false
+    }
 }
 
 pub struct NoSource(pub (u32, u32));

@@ -231,6 +231,10 @@ impl FrameSource for WgcSource {
             || self.hwnd.is_some_and(|h| !targets::window_alive(h))
     }
 
+    fn keeps_latest(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "Windows Graphics Capture"
     }

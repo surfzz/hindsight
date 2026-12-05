@@ -456,6 +456,16 @@ impl Controller {
     }
 }
 
+fn grade_for(s: &Settings, game: Option<&str>) -> hindsight_engine::grade::Grade {
+    game.and_then(|g| s.recording.color_for(g))
+        .map(|c| hindsight_engine::grade::Grade {
+            brightness: c.brightness,
+            contrast: c.contrast,
+            saturation: c.saturation,
+        })
+        .unwrap_or_default()
+}
+
 fn microphone(s: &Settings) -> Source {
     #[cfg(feature = "e2e")]
     if std::env::var_os("HINDSIGHT_FAKE_MIC").is_some() {
@@ -595,6 +605,8 @@ impl Worker {
                 if let Some(r) = self.me.recorder() {
                     r.set_gains(s.audio.desktop_gain, s.audio.mic_gain);
                     r.set_app_gains(crate::appaudio::recording_gains(&s));
+                    let game = self.me.shared.lock().session.as_ref().and_then(|x| x.desired.game.clone());
+                    r.set_grade(grade_for(&s, game.as_deref()));
                 }
                 self.follow_foreground();
                 self.reconcile();
@@ -936,6 +948,7 @@ impl Worker {
                 min_qp: if r.auto_bitrate { video::economical_qp(r.quality_vs_speed) } else { 0 },
                 cursor: r.cursor,
                 gpu_priority: 7,
+                grade: grade_for(s, d.game.as_deref()),
             },
             audio: AudioConfig {
                 desktop,

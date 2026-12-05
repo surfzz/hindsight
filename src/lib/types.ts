@@ -234,12 +234,15 @@ export interface Settings {
     launchOnStartup: boolean;
     startMinimized: boolean;
     closeToTray: boolean;
-    theme: "charcoal" | "midnight" | "slate" | "white" | "pink";
+    theme: "charcoal" | "midnight" | "slate" | "white" | "pink" | "gradient";
     accent: "white" | "black" | "blue" | "violet" | "teal" | "rose" | "red" | "amber";
     soundOnClip: boolean;
     soundVolume: number;
     overlayOnClip: boolean;
     showPerformance: boolean;
+    gradientFrom: string;
+    gradientTo: string;
+    gradientAngle: number;
   };
   recording: {
     backgroundCapture: boolean;
@@ -258,6 +261,7 @@ export interface Settings {
     qualityVsSpeed: number;
     method: "auto" | "wgc" | "dda";
     cursor: boolean;
+    gameColors: GameColor[];
   };
   audio: {
     desktop: boolean;
@@ -285,6 +289,14 @@ export interface Settings {
   };
   onboarded: boolean;
   version: number;
+}
+
+export interface GameColor {
+  game: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  since: number;
 }
 
 export type HotkeyAction =

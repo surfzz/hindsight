@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bitrate, bytes } from "@/lib/format";
 import type { Settings } from "@/lib/types";
+import { GameColors } from "./GameColors";
 import { Group, Row, Toggle, useSettings } from "./parts";
 import { applyPreset, bitrateFor, PRESETS } from "./presets";
 
@@ -354,6 +355,7 @@ export function RecordingTab() {
           />
         </Row>
       </Group>
+      <GameColors />
     </>
   );
 }

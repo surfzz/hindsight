@@ -233,7 +233,7 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
       : (dropIndex < l.items.length ? l.items[dropIndex].start : l.duration) * zoom;
 
   return (
-    <section className="flex h-full min-h-0 flex-col bg-panel" aria-label="Timeline">
+    <section className="flex h-full min-h-0 flex-col panel-fill" aria-label="Timeline">
       <Toolbar
         engineRef={engineRef}
         onFit={fit}
@@ -451,7 +451,7 @@ function Ruler({ zoom, scroll, width }: { zoom: number; scroll: number; width: n
     }
   }, [zoom, scroll, width]);
   return (
-    <div className="sticky top-0 z-10 cursor-pointer border-b border-line bg-panel" style={{ height: RULER }}>
+    <div className="sticky top-0 z-10 cursor-pointer border-b border-line panel-fill" style={{ height: RULER }}>
       <canvas ref={ref} className="sticky left-0 block" style={{ width, height: RULER }} />
     </div>
   );

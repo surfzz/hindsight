@@ -56,6 +56,9 @@ pub struct General {
     pub sound_volume: u32,
     pub overlay_on_clip: bool,
     pub show_performance: bool,
+    pub gradient_from: String,
+    pub gradient_to: String,
+    pub gradient_angle: u32,
 }
 
 impl Default for General {
@@ -70,6 +73,9 @@ impl Default for General {
             sound_volume: 50,
             overlay_on_clip: true,
             show_performance: false,
+            gradient_from: "#2a1b6e".into(),
+            gradient_to: "#0f6a8c".into(),
+            gradient_angle: 135,
         }
     }
 }
@@ -119,6 +125,38 @@ pub struct Recording {
     pub quality_vs_speed: u32,
     pub method: String,
     pub cursor: bool,
+    pub game_colors: Vec<GameColor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameColor {
+    pub game: String,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub since: i64,
+}
+
+impl Default for GameColor {
+    fn default() -> Self {
+        Self {
+            game: String::new(),
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            since: 0,
+        }
+    }
+}
+
+impl Recording {
+    pub fn color_for(&self, game: &str) -> Option<&GameColor> {
+        let game = game.trim();
+        self.game_colors
+            .iter()
+            .find(|c| !game.is_empty() && c.game.trim().eq_ignore_ascii_case(game))
+    }
 }
 
 impl Default for Recording {
@@ -140,6 +178,7 @@ impl Default for Recording {
             quality_vs_speed: 50,
             method: "auto".into(),
             cursor: true,
+            game_colors: Vec::new(),
         }
     }
 }

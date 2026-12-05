@@ -118,7 +118,7 @@ function Transport({
   const empty = total <= 0;
   const engine = () => engineRef.current;
   return (
-    <div className="@container grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-line bg-panel px-3">
+    <div className="@container grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-line panel-fill px-3">
       <div className="flex min-w-0 items-center">
         <Clock total={total} />
       </div>

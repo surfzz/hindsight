@@ -53,6 +53,8 @@
 
 :root {
   --app: #1d1f24;
+  --app-fill: var(--app);
+  --panel-fill: var(--panel);
   --panel: #111215;
   --card: #181a1f;
   --raised: #212429;
@@ -121,6 +123,25 @@
   --card: #fbfbfd;
   --raised: #e8eaef;
   --hover: #dde0e7;
+  --ink: #14161b;
+  --dim: #4a5160;
+  --faint: #666e7d;
+  --stage: #e2e5eb;
+}
+
+[data-theme="gradient"] {
+  --card: rgb(14 15 19 / 0.74);
+  --raised: rgb(44 47 55 / 0.82);
+  --hover: rgb(58 62 72 / 0.9);
+  --line: rgb(255 255 255 / 0.09);
+}
+
+[data-theme="gradient"][data-scheme="light"] {
+  --panel: #f1f2f5;
+  --card: rgb(255 255 255 / 0.8);
+  --raised: rgb(240 241 245 / 0.88);
+  --hover: rgb(224 227 234 / 0.94);
+  --line: rgb(16 20 32 / 0.1);
   --ink: #14161b;
   --dim: #4a5160;
   --faint: #666e7d;
@@ -224,7 +245,8 @@
     height: 100%;
   }
   body {
-    background: var(--app);
+    background: var(--app-fill);
+    background-attachment: fixed;
     color: var(--ink);
     font-family: var(--font-sans);
     font-size: 13.5px;
@@ -283,9 +305,20 @@
   box-shadow: inset 0 0 0 1px var(--accent-edge);
 }
 
+@utility app-fill {
+  background: var(--app-fill);
+  background-attachment: fixed;
+}
+
+@utility panel-fill {
+  background: var(--panel-fill);
+  background-attachment: fixed;
+}
+
 @utility island {
   position: relative;
-  background: var(--app);
+  background: var(--app-fill);
+  background-attachment: fixed;
   border-radius: 0 0 18px 18px;
   &::before,
   &::after {
@@ -298,16 +331,23 @@
   }
   &::before {
     right: calc(100% - 1px);
-    background: radial-gradient(circle at 0 100%, transparent 17.5px, var(--app) 18px);
+    background: var(--app-fill);
+    background-attachment: fixed;
+    -webkit-mask: radial-gradient(circle at 0 100%, transparent 17.5px, #000 18px);
+    mask: radial-gradient(circle at 0 100%, transparent 17.5px, #000 18px);
   }
   &::after {
     left: calc(100% - 1px);
-    background: radial-gradient(circle at 100% 100%, transparent 17.5px, var(--app) 18px);
+    background: var(--app-fill);
+    background-attachment: fixed;
+    -webkit-mask: radial-gradient(circle at 100% 100%, transparent 17.5px, #000 18px);
+    mask: radial-gradient(circle at 100% 100%, transparent 17.5px, #000 18px);
   }
 }
 
 @utility island-corner {
-  background: var(--app);
+  background: var(--app-fill);
+  background-attachment: fixed;
   border-radius: 0 0 0 18px;
   &::before,
   &::after {
@@ -316,7 +356,10 @@
     width: 18px;
     height: 18px;
     pointer-events: none;
-    background: radial-gradient(circle at 0 100%, transparent 17.5px, var(--app) 18px);
+    background: var(--app-fill);
+    background-attachment: fixed;
+    -webkit-mask: radial-gradient(circle at 0 100%, transparent 17.5px, #000 18px);
+    mask: radial-gradient(circle at 0 100%, transparent 17.5px, #000 18px);
   }
   &::before {
     top: 8px;

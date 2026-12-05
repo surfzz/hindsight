@@ -27,7 +27,6 @@ float noise(float2 p) {
 }
 float4 ps(V i) : SV_Target {
     float2 px = i.p.xy;
-    // 24-bit clock along the top edge, most significant bit first, 24 px cells.
     if (px.y < 24 && px.x < 24 * 26) {
         uint cell = (uint)(px.x / 24);
         if (cell == 0) return float4(1,1,1,1);

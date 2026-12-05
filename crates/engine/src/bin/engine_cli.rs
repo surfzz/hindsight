@@ -204,6 +204,11 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
             min_qp: num("--min-qp", 0.0) as u32,
             cursor: true,
             gpu_priority: num("--gpu-priority", 7.0) as i32,
+            grade: hindsight_engine::grade::Grade {
+                brightness: num("--brightness", 1.0) as f32,
+                contrast: num("--contrast", 1.0) as f32,
+                saturation: num("--saturation", 1.0) as f32,
+            },
         },
         audio: AudioConfig {
             desktop: match get("--audio").as_deref() {

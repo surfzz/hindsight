@@ -9,6 +9,7 @@ use crate::encode::nal::{NalCodec, ParameterSets};
 use crate::encode::video::{VideoEncoder, VideoSettings};
 use crate::encode::{self, EncoderPreference, VideoCodec};
 use crate::error::{EngineError, Result};
+use crate::grade::{Grade, Grader};
 use crate::mux::{self, RecordingWriter, WrittenFile};
 use crate::packet::{Packet, Payload, TrackCodec, TrackInfo};
 use crate::ring::{ReplayRing, RingInfo, Spooler};
@@ -42,6 +43,7 @@ pub struct VideoConfig {
     pub min_qp: u32,
     pub cursor: bool,
     pub gpu_priority: i32,
+    pub grade: Grade,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,7 @@ pub type EventSink = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 struct CaptureControl {
     refresh: Mutex<Option<String>>,
     fault: Mutex<Option<Fault>>,
+    grade: Mutex<Grade>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -417,6 +420,7 @@ impl Recorder {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let capture = Arc::new(CaptureControl::default());
+        *capture.grade.lock() = v.grade;
 
         let audio_thread = match audio_worker {
             Some(w) if !audio_infos.is_empty() => {
@@ -452,6 +456,10 @@ impl Recorder {
                 control: capture.clone(),
                 source,
                 converter,
+                grader: None,
+                grader_failed: false,
+                applied: v.grade,
+                last_frame: None,
                 encoder,
                 hub: hub.clone(),
                 stats: stats.clone(),
@@ -543,6 +551,10 @@ impl Recorder {
 
     pub fn set_desktop_muted(&self, muted: bool) {
         self.controls.desktop_muted.store(muted, Relaxed);
+    }
+
+    pub fn set_grade(&self, grade: Grade) {
+        *self.capture.grade.lock() = grade;
     }
 
     pub fn set_app_gains(&self, gains: std::collections::HashMap<String, f32>) {
@@ -734,6 +746,10 @@ struct VideoPipeline {
     probe: BlackProbe,
     source: Box<dyn FrameSource>,
     converter: Converter,
+    grader: Option<Grader>,
+    grader_failed: bool,
+    applied: Grade,
+    last_frame: Option<capture::Frame>,
     encoder: VideoEncoder,
     hub: Arc<Hub>,
     stats: Arc<Stats>,
@@ -752,6 +768,39 @@ struct Slot {
 const SLOTS: usize = 10;
 
 impl VideoPipeline {
+    fn graded(
+        &mut self,
+        texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        size: (u32, u32),
+    ) -> windows::Win32::Graphics::Direct3D11::ID3D11Texture2D {
+        let grade = *self.control.grade.lock();
+        self.applied = grade;
+        if grade.is_neutral() || self.grader_failed {
+            return texture.clone();
+        }
+        if self.grader.is_none() {
+            match Grader::new(&self.d3d) {
+                Ok(g) => self.grader = Some(g),
+                Err(e) => {
+                    log::warn!("capture: color settings are not available: {e}");
+                    self.grader_failed = true;
+                    return texture.clone();
+                }
+            }
+        }
+        let Some(grader) = self.grader.as_mut() else {
+            return texture.clone();
+        };
+        match grader.apply(texture, size, grade) {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("capture: color settings failed: {e}");
+                self.grader_failed = true;
+                texture.clone()
+            }
+        }
+    }
+
     fn run(mut self) -> Result<Exit> {
         let mut task = 0u32;
         let mmcss = unsafe { AvSetMmThreadCharacteristicsW(w!("Capture"), &mut task) };
@@ -856,7 +905,15 @@ impl VideoPipeline {
 
             let mut submit = None;
             if self.encoder.can_accept() {
-                if let Some(frame) = self.next_frame(&mut watch, woke)? {
+                let fresh = self.next_frame(&mut watch, woke)?;
+                if fresh.is_some() && self.source.keeps_latest() {
+                    self.last_frame = fresh.clone();
+                }
+                let regrade = fresh.is_none()
+                    && current.is_some()
+                    && *self.control.grade.lock() != self.applied;
+                let frame = if regrade { self.last_frame.clone() } else { fresh };
+                if let Some(frame) = frame {
                     let mut free = slots
                         .iter()
                         .enumerate()
@@ -871,8 +928,9 @@ impl VideoPipeline {
                     match free {
                         Some(i) => {
                             let texture = slots[i].texture.clone();
+                            let source = self.graded(&frame.texture, frame.size);
                             self.converter
-                                .convert(&frame.texture, frame.size, frame.crop, &texture)?;
+                                .convert(&source, frame.size, frame.crop, &texture)?;
                             current = Some(i);
                             submit = Some(i);
                             last_new_frame = pts;
@@ -951,7 +1009,11 @@ impl VideoPipeline {
             Ok(s) => {
                 log::info!("capture: reopened with {}", s.name());
                 self.source = s;
+                self.last_frame = None;
                 self.converter.forget_inputs();
+                if let Some(g) = self.grader.as_mut() {
+                    g.forget_inputs();
+                }
                 self.stats.reopened.fetch_add(1, Relaxed);
                 watch.reopened(now);
                 Ok(true)
