@@ -212,14 +212,24 @@ pub fn reveal_clip(state: State<AppState>, id: i64) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub fn drag_clips(app: tauri::AppHandle, state: State<AppState>, ids: Vec<i64>) -> CommandResult<()> {
+pub fn drag_clips(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    ids: Vec<i64>,
+    image: Option<String>,
+    grab: Option<(i32, i32)>,
+) -> CommandResult<()> {
     let mut paths = Vec::new();
-    for id in ids {
-        if let Some(c) = state.store.clip(id).map_err(text)? {
+    for id in &ids {
+        if let Some(c) = state.store.clip(*id).map_err(text)? {
             paths.push(std::path::PathBuf::from(c.path));
         }
     }
-    crate::dragout::start(&app, paths)
+    let picture = image
+        .as_deref()
+        .and_then(crate::imaging::unbase64)
+        .map(|png| crate::dragout::Picture { png, grab: grab.unwrap_or((0, 0)) });
+    crate::dragout::start(&app, ids, paths, picture)
 }
 
 #[tauri::command]

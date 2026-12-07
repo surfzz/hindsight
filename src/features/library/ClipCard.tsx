@@ -1,11 +1,12 @@
 import { Check, Ellipsis, FileWarning, Star, Trash2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ContextMenu, Menu } from "@/components/ui/menu";
-import { api, media } from "@/lib/api";
+import { media } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
 import type { Clip } from "@/lib/types";
 import { clipMenu, deleteClips, effectiveDuration, trashLabel } from "./actions";
+import { useDragOut } from "./dragOut";
 
 export function Thumb({ clip, className, preview = true }: { clip: Clip; className?: string; preview?: boolean }) {
   const [hover, setHover] = useState(false);
@@ -60,32 +61,6 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
   );
 }
 
-export function useDragOut(ids: () => number[]) {
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const dragged = useRef(0);
-  return {
-    onPointerDown: (e: React.PointerEvent) => {
-      start.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
-    },
-    onPointerMove: (e: React.PointerEvent) => {
-      const s = start.current;
-      if (!s || (e.buttons & 1) === 0) {
-        start.current = null;
-        return;
-      }
-      if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < 8) return;
-      start.current = null;
-      dragged.current = Date.now();
-      void api.dragClips(ids()).catch(() => {});
-    },
-    onPointerUp: () => {
-      start.current = null;
-    },
-    onDragStart: (e: React.DragEvent) => e.preventDefault(),
-    wasDragged: () => Date.now() - dragged.current < 800,
-  };
-}
-
 export const ClipCard = memo(function ClipCard({
   clip,
   selected,
@@ -100,19 +75,23 @@ export const ClipCard = memo(function ClipCard({
   onToggle?: (clip: Clip, e: MouseEvent) => void;
 }) {
   const menu = clipMenu(clip, () => onOpen(clip));
-  const drag = useDragOut(() => [clip.id]);
+  const drag = useDragOut(() => [clip]);
+  const phase = drag.phase;
   return (
     <ContextMenu items={menu}>
       <article
-        onPointerDown={drag.onPointerDown}
-        onPointerMove={drag.onPointerMove}
-        onPointerUp={drag.onPointerUp}
-        onDragStart={drag.onDragStart}
+        {...drag.handlers}
+        data-drag={phase}
         className={cn(
-          "group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform] duration-150",
+          "group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform,opacity,box-shadow] duration-150",
           selected
             ? "border-accent-fg bg-accent-soft"
             : "border-line hover:border-line-strong hover:bg-raised",
+          phase === "pressed" && "scale-[0.985]",
+          phase === "dragging" &&
+            "scale-[0.96] border-accent-fg opacity-45 shadow-[0_0_0_2px_var(--accent-fg)] duration-200",
+          phase === "cancelled" && "duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]",
+          phase === "dropped" && "border-accent-fg shadow-[0_0_0_2px_var(--accent-fg)] duration-300",
         )}
         onClick={(e) => {
           if (drag.wasDragged()) return;
@@ -122,6 +101,13 @@ export const ClipCard = memo(function ClipCard({
         }}
       >
         <Thumb clip={clip} />
+        {phase === "dropped" && (
+          <span className="pointer-events-none absolute inset-x-0 top-0 grid aspect-video place-items-center bg-black/35 animate-fade">
+            <span className="accent-fill grid size-11 place-items-center rounded-full shadow-lg animate-pop">
+              <Check className="size-5.5" strokeWidth={3} />
+            </span>
+          </span>
+        )}
         <span className="num pointer-events-none absolute top-0 right-0 m-2 rounded-sm bg-black/75 px-1.5 py-0.5 text-xs text-white">
           {duration(effectiveDuration(clip))}
         </span>

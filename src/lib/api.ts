@@ -38,7 +38,8 @@ export const api = {
   trimClip: (id: number, inMs: number, outMs: number, lossless: boolean) =>
     invoke<T.Clip>("trim_clip", { id, inMs, outMs, lossless }),
   revealClip: (id: number) => invoke<void>("reveal_clip", { id }),
-  dragClips: (ids: number[]) => invoke<void>("drag_clips", { ids }),
+  dragClips: (ids: number[], image: string | null, grab: [number, number] | null) =>
+    invoke<void>("drag_clips", { ids, image, grab }),
   collections: () => invoke<T.Collection[]>("list_collections"),
   createCollection: (name: string, clips: number[]) =>
     invoke<number>("create_collection", { name, clips }),
@@ -103,6 +104,7 @@ export const api = {
 export interface Events {
   status: T.Status;
   "library-changed": null;
+  "drag-end": { ids: number[]; dropped: boolean };
   "settings-changed": T.Settings;
   "hotkey-problems": T.HotkeyProblem[];
   "hotkey-combo": string;

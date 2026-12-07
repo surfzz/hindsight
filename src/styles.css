@@ -48,6 +48,7 @@
   --ease-out: cubic-bezier(0.22, 0.8, 0.32, 1);
   --animate-in: rise 160ms var(--ease-out);
   --animate-fade: fade 140ms linear;
+  --animate-pop: pop 380ms var(--ease-out);
   --animate-pulse-dot: pulse-dot 1.6s steps(1) infinite;
 }
 
@@ -379,6 +380,19 @@
   from {
     opacity: 0;
     transform: translateY(5px) scale(0.99);
+  }
+}
+@keyframes pop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
   }
 }
 @keyframes fade {
