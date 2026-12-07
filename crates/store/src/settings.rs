@@ -35,6 +35,7 @@ pub struct NowPlaying {
     pub art: bool,
     pub progress: bool,
     pub browsers: bool,
+    pub shares: bool,
 }
 
 impl Default for NowPlaying {
@@ -55,6 +56,7 @@ impl Default for NowPlaying {
             art: true,
             progress: true,
             browsers: false,
+            shares: true,
         }
     }
 }

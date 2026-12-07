@@ -308,6 +308,7 @@ export interface NowPlaying {
   art: boolean;
   progress: boolean;
   browsers: boolean;
+  shares: boolean;
 }
 
 export interface NowPlayingPreview {

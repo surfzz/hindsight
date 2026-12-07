@@ -260,9 +260,16 @@ export function NowPlayingTab() {
         )}
         <Toggle
           label="On your screen"
-          hint="Floats above your game. It is kept out of screen captures, so it never shows up twice."
+          hint="Floats above your game."
           checked={n.onScreen}
           onChange={(v) => set({ onScreen: v })}
+        />
+        <Toggle
+          label="Show in screen shares"
+          hint="Lets Discord, OBS and others see it when you share or stream your screen. Off keeps it on your screen only."
+          checked={n.shares}
+          disabled={!n.onScreen}
+          onChange={(v) => set({ shares: v })}
         />
         <Toggle
           label="In your clips"

@@ -255,6 +255,7 @@ fn run(app: &AppHandle) {
     let mut clip_paint: Option<Renderer> = None;
     let mut last_frame = Instant::now();
     let mut spectrum = spectrum::Spectrum::new();
+    let mut capture: (Option<Instant>, Option<(u32, Option<String>)>) = (None, None);
     let mut in_clip: Option<(String, Arc<OverlayImage>)> = None;
     let mut clip_set = false;
     loop {
@@ -358,6 +359,7 @@ fn run(app: &AppHandle) {
         );
         let animating = song.playing || (level > 0.0 && level < 1.0);
         let mut synced = false;
+        let mut shared_on: Option<String> = None;
         if cfg.on_screen {
             if screen.is_none() {
                 screen = screen::Screen::new().ok();
@@ -374,6 +376,10 @@ fn run(app: &AppHandle) {
                 }
             }
             if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_mut()) {
+                s.share(cfg.shares);
+                if cfg.shares {
+                    shared_on = Some(m.device.clone());
+                }
                 let at = screen_point(&cfg, o.style, &m, &shown.pixels, e);
                 let placed = Some((at.x, at.y, (e.clamp(0.0, 1.0) * 255.0).round() as u8));
                 if shown.placed != placed && s.show(&shown.pixels, at, e).is_ok() {
@@ -388,9 +394,17 @@ fn run(app: &AppHandle) {
         if let Some(s) = screen.as_ref() {
             s.pump();
         }
-        if cfg.in_clips {
-            let height = clip_height(app);
-            if let Some(h) = height {
+        if capture.0.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            capture = (Some(now), session_view(app));
+        }
+        let doubled = matches!((&shared_on, &capture.1), (Some(a), Some((_, Some(b)))) if a == b);
+        if cfg.in_clips && doubled {
+            if clip_set {
+                set_clip(app, None);
+                clip_set = false;
+            }
+        } else if cfg.in_clips {
+            if let Some((h, _)) = capture.1.clone() {
                 let scale = h as f32 / 1080.0 * factor(&cfg.size);
                 let key = format!("{base}|{scale}");
                 if song.playing || in_clip.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -420,9 +434,9 @@ fn run(app: &AppHandle) {
     }
 }
 
-fn clip_height(app: &AppHandle) -> Option<u32> {
+fn session_view(app: &AppHandle) -> Option<(u32, Option<String>)> {
     let state = app.try_state::<AppState>()?;
-    state.controller.session_height()
+    state.controller.session_view()
 }
 
 fn set_clip(app: &AppHandle, overlay: Option<Overlay>) {
@@ -476,7 +490,7 @@ mod tests {
         let notch = Config { x: 0.25, y: 0.8, ..cfg("notch", "custom") };
         let o = clip_overlay(&notch, Style::Notch, image(), 1.0);
         assert_eq!((o.x, o.y, o.anchor), (0.25, 0.0, (0.25, 0.0)));
-        let m = screen::Monitor { rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, scale: 1.0 };
+        let m = screen::Monitor { rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, scale: 1.0, device: String::new() };
         let p = Pixels { data: vec![], width: 380, height: 96 };
         let at = screen_point(&Config { x: 0.5, y: 1.0, ..cfg("card", "custom") }, Style::Card, &m, &p, 1.0);
         assert_eq!((at.x, at.y), (770, 984));

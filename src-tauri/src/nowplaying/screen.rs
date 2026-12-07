@@ -3,7 +3,8 @@ use windows::core::{w, Result};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromWindow, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -11,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, PeekMessageW,
     RegisterClassW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -27,19 +28,23 @@ unsafe extern "system" fn proc(
 pub struct Monitor {
     pub rect: RECT,
     pub scale: f32,
+    pub device: String,
 }
 
 pub fn monitor() -> Monitor {
     unsafe {
         let m = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let _ = GetMonitorInfoW(m, &mut info);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(m, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO);
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        Monitor { rect: info.rcMonitor, scale: dx as f32 / 96.0 }
+        let end = info.szDevice.iter().position(|c| *c == 0).unwrap_or(info.szDevice.len());
+        Monitor {
+            rect: info.monitorInfo.rcMonitor,
+            scale: dx as f32 / 96.0,
+            device: String::from_utf16_lossy(&info.szDevice[..end]),
+        }
     }
 }
 
@@ -48,6 +53,7 @@ pub struct Screen {
     shown: bool,
     canvas: Option<Canvas>,
     raised: Option<Instant>,
+    hidden_from_capture: bool,
 }
 
 impl Screen {
@@ -74,8 +80,7 @@ impl Screen {
                 Some(instance.into()),
                 None,
             )?;
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            Ok(Self { hwnd, shown: false, canvas: None, raised: None })
+            Ok(Self { hwnd, shown: false, canvas: None, raised: None, hidden_from_capture: false })
         }
     }
 
@@ -127,6 +132,15 @@ impl Screen {
             }
         }
         Ok(())
+    }
+
+    pub fn share(&mut self, visible: bool) {
+        if self.hidden_from_capture == visible {
+            let affinity = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+            if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) }.is_ok() {
+                self.hidden_from_capture = !visible;
+            }
+        }
     }
 
     pub fn hide(&mut self) {

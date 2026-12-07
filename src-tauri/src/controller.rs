@@ -186,8 +186,17 @@ impl Controller {
         let _ = self.tx.send(Command::Settings(Box::new(settings)));
     }
 
-    pub fn session_height(&self) -> Option<u32> {
-        self.shared.lock().session.as_ref().map(|s| s.recorder.info().height)
+    pub fn session_view(&self) -> Option<(u32, Option<String>)> {
+        let (height, target) = {
+            let shared = self.shared.lock();
+            let s = shared.session.as_ref()?;
+            (s.recorder.info().height, s.desired.target.clone())
+        };
+        let monitor = match target {
+            CaptureTarget::Monitor { device } => targets::find_monitor(device.as_deref()).map(|m| m.device),
+            CaptureTarget::Window { .. } => None,
+        };
+        Some((height, monitor))
     }
 
     pub fn set_overlay(&self, overlay: Option<hindsight_engine::grade::Overlay>) {
