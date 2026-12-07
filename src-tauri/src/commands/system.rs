@@ -63,6 +63,13 @@ pub fn play_clip_sound(volume: u32) {
 }
 
 #[tauri::command]
+pub fn now_playing_preview(
+    config: hindsight_store::settings::NowPlaying,
+) -> Option<crate::nowplaying::Preview> {
+    crate::nowplaying::preview_for(config)
+}
+
+#[tauri::command]
 pub fn startup_state() -> crate::startup::StartupState {
     crate::startup::state()
 }

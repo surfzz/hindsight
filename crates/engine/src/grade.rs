@@ -4,11 +4,17 @@ use serde::{Deserialize, Serialize};
 use windows::core::{s, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use std::sync::Arc;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_VIEWPORT,
+    ID3D11BlendState, ID3D11Buffer, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
+    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 
@@ -53,6 +59,43 @@ impl Grade {
     }
 }
 
+pub struct OverlayImage {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub version: u64,
+}
+
+#[derive(Clone)]
+pub struct Overlay {
+    pub image: Arc<OverlayImage>,
+    pub x: f32,
+    pub y: f32,
+    pub anchor: (f32, f32),
+    pub height: f32,
+    pub alpha: f32,
+}
+
+impl Overlay {
+    pub fn key(&self) -> (u64, [u32; 6]) {
+        (
+            self.image.version,
+            [self.x, self.y, self.anchor.0, self.anchor.1, self.height, self.alpha].map(f32::to_bits),
+        )
+    }
+
+    pub fn rect(&self, frame: (u32, u32), content: RECT) -> [f32; 4] {
+        let cw = (content.right - content.left).max(1) as f32;
+        let ch = (content.bottom - content.top).max(1) as f32;
+        let h = self.height * ch;
+        let w = h * self.image.width as f32 / self.image.height.max(1) as f32;
+        let left = content.left as f32 + self.x * cw - self.anchor.0 * w;
+        let top = content.top as f32 + self.y * ch - self.anchor.1 * h;
+        let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+        [left / fw * 2.0 - 1.0, 1.0 - top / fh * 2.0, (left + w) / fw * 2.0 - 1.0, 1.0 - (top + h) / fh * 2.0]
+    }
+}
+
 const SHADER: &str = r#"
 cbuffer G : register(b0) { float brightness; float contrast; float saturation; float pad; };
 Texture2D<float4> src : register(t0);
@@ -67,6 +110,19 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     float luma = dot(c, float3(0.213, 0.715, 0.072));
     c = saturate(luma + (c - luma) * saturation);
     return float4(c, 1);
+}
+cbuffer Q : register(b1) { float4 rect; float alpha; float3 qpad; };
+Texture2D<float4> img : register(t1);
+SamplerState smp : register(s0);
+struct QV { float4 p : SV_Position; float2 uv : TEXCOORD; };
+QV qvs(uint id : SV_VertexID) {
+    QV o;
+    o.uv = float2(id & 1, id >> 1);
+    o.p = float4(lerp(rect.x, rect.z, o.uv.x), lerp(rect.y, rect.w, o.uv.y), 0, 1);
+    return o;
+}
+float4 qps(QV i) : SV_Target {
+    return img.Sample(smp, i.uv) * alpha;
 }
 "#;
 
@@ -124,6 +180,16 @@ pub struct Grader {
     copy: Option<(ID3D11Texture2D, (u32, u32))>,
     inputs: Vec<Input>,
     last: Option<Grade>,
+    stamp: Option<Stamp>,
+}
+
+struct Stamp {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    constants: ID3D11Buffer,
+    sampler: ID3D11SamplerState,
+    blend: ID3D11BlendState,
+    image: Option<(u64, (u32, u32), ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
 
 unsafe impl Send for Grader {}
@@ -160,6 +226,7 @@ impl Grader {
                 copy: None,
                 inputs: Vec::new(),
                 last: None,
+                stamp: None,
             })
         }
     }
@@ -217,7 +284,133 @@ impl Grader {
         self.inputs.clear();
     }
 
-    pub fn apply(&mut self, source: &ID3D11Texture2D, size: (u32, u32), grade: Grade) -> Result<ID3D11Texture2D> {
+    fn stamp(&mut self) -> Result<()> {
+        if self.stamp.is_some() {
+            return Ok(());
+        }
+        let vsb = compile(s!("qvs"), s!("vs_4_0"))?;
+        let psb = compile(s!("qps"), s!("ps_4_0"))?;
+        let device = &self.d3d.device;
+        unsafe {
+            let (mut vs, mut ps, mut constants, mut sampler, mut blend) = (None, None, None, None, None);
+            device.CreateVertexShader(&vsb, None, Some(&mut vs)).ctx("Create overlay shader")?;
+            device.CreatePixelShader(&psb, None, Some(&mut ps)).ctx("Create overlay shader")?;
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: 32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
+            device.CreateBuffer(&desc, None, Some(&mut constants)).ctx("Create overlay constants")?;
+            let sd = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            device.CreateSamplerState(&sd, Some(&mut sampler)).ctx("Create overlay sampler")?;
+            let mut bd = D3D11_BLEND_DESC::default();
+            bd.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            device.CreateBlendState(&bd, Some(&mut blend)).ctx("Create overlay blend")?;
+            let none = || EngineError::other("overlay setup failed");
+            self.stamp = Some(Stamp {
+                vs: vs.ok_or_else(none)?,
+                ps: ps.ok_or_else(none)?,
+                constants: constants.ok_or_else(none)?,
+                sampler: sampler.ok_or_else(none)?,
+                blend: blend.ok_or_else(none)?,
+                image: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn draw_overlay(&mut self, size: (u32, u32), content: RECT, overlay: &Overlay) -> Result<()> {
+        self.stamp()?;
+        let image = &overlay.image;
+        if image.width == 0 || image.height == 0 || image.pixels.len() < (image.width * image.height * 4) as usize {
+            return Ok(());
+        }
+        let device = self.d3d.device.clone();
+        let ctx = self.d3d.context.clone();
+        let stamp = self.stamp.as_mut().ok_or_else(|| EngineError::other("no overlay setup"))?;
+        let dims = (image.width, image.height);
+        let current = stamp.image.as_ref().map(|(v, d, _, _)| (*v, *d));
+        if current != Some((image.version, dims)) {
+            if current.map(|(_, d)| d) == Some(dims) {
+                if let Some((v, _, tex, _)) = stamp.image.as_mut() {
+                    unsafe { ctx.UpdateSubresource(&*tex, 0, None, image.pixels.as_ptr() as _, image.width * 4, 0) };
+                    *v = image.version;
+                }
+            } else {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: image.width,
+                    Height: image.height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                };
+                let data = D3D11_SUBRESOURCE_DATA {
+                    pSysMem: image.pixels.as_ptr() as _,
+                    SysMemPitch: image.width * 4,
+                    SysMemSlicePitch: 0,
+                };
+                let (mut tex, mut view) = (None, None);
+                unsafe {
+                    device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)).ctx("Create overlay texture")?;
+                    let tex = tex.ok_or_else(|| EngineError::other("no overlay texture"))?;
+                    device.CreateShaderResourceView(&tex, None, Some(&mut view)).ctx("Create overlay view")?;
+                    let view = view.ok_or_else(|| EngineError::other("no overlay view"))?;
+                    stamp.image = Some((image.version, dims, tex, view));
+                }
+            }
+        }
+        let Some((_, _, _, view)) = stamp.image.as_ref() else {
+            return Ok(());
+        };
+        let r = overlay.rect(size, content);
+        let data = [r[0], r[1], r[2], r[3], overlay.alpha.clamp(0.0, 1.0), 0.0, 0.0, 0.0];
+        unsafe {
+            ctx.UpdateSubresource(&stamp.constants, 0, None, data.as_ptr() as _, 0, 0);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            ctx.VSSetShader(&stamp.vs, None);
+            ctx.PSSetShader(&stamp.ps, None);
+            ctx.VSSetConstantBuffers(1, Some(&[Some(stamp.constants.clone())]));
+            ctx.PSSetConstantBuffers(1, Some(&[Some(stamp.constants.clone())]));
+            ctx.PSSetShaderResources(1, Some(&[Some(view.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(stamp.sampler.clone())]));
+            ctx.OMSetBlendState(&stamp.blend, None, 0xFFFF_FFFF);
+            ctx.Draw(4, 0);
+            ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            ctx.PSSetShaderResources(1, Some(&[None]));
+        }
+        Ok(())
+    }
+
+    pub fn apply(
+        &mut self,
+        source: &ID3D11Texture2D,
+        size: (u32, u32),
+        crop: Option<RECT>,
+        grade: Grade,
+        overlay: Option<&Overlay>,
+    ) -> Result<ID3D11Texture2D> {
         let Some(input) = self.input(source)? else {
             return Ok(source.clone());
         };
@@ -255,9 +448,25 @@ impl Grader {
             ctx.PSSetShaderResources(0, Some(&[Some(input)]));
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&[None]));
-            ctx.OMSetRenderTargets(None, None);
-            Ok(target.texture.clone())
         }
+        let texture = self
+            .target
+            .as_ref()
+            .map(|t| t.texture.clone())
+            .ok_or_else(|| EngineError::other("no color target"))?;
+        if let Some(o) = overlay {
+            let content = crop.unwrap_or(RECT {
+                left: 0,
+                top: 0,
+                right: size.0 as i32,
+                bottom: size.1 as i32,
+            });
+            if let Err(e) = self.draw_overlay(size, content, o) {
+                log::warn!("overlay: {e}");
+            }
+        }
+        unsafe { self.d3d.context.OMSetRenderTargets(None, None) };
+        Ok(texture)
     }
 }
 

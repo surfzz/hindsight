@@ -287,8 +287,32 @@ export interface Settings {
     bufferMaxMb: number;
     shrinkAfterDays: number;
   };
+  nowPlaying: NowPlaying;
   onboarded: boolean;
   version: number;
+}
+
+export interface NowPlaying {
+  enabled: boolean;
+  onScreen: boolean;
+  inClips: boolean;
+  show: "change" | "always";
+  seconds: number;
+  style: "notch" | "card" | "pill";
+  position: "top-left" | "top" | "top-right" | "bottom-left" | "bottom-right";
+  size: "small" | "medium" | "large";
+  color: "album" | "accent" | "custom";
+  customColor: string;
+  art: boolean;
+  progress: boolean;
+  browsers: boolean;
+}
+
+export interface NowPlayingPreview {
+  song: { app: string; title: string; artist: string; playing: boolean } | null;
+  image: string;
+  width: number;
+  height: number;
 }
 
 export interface GameColor {

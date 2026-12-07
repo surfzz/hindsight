@@ -87,6 +87,7 @@ export const api = {
   appInfo: () => invoke<T.AppInfo>("app_info"),
   playClipSound: (volume: number) => invoke<void>("play_clip_sound", { volume }),
   startupState: () => invoke<T.StartupState>("startup_state"),
+  nowPlayingPreview: (config: T.NowPlaying) => invoke<T.NowPlayingPreview | null>("now_playing_preview", { config }),
   perfSample: () => invoke<T.PerfSample>("perf_sample"),
   perfStop: () => invoke<void>("perf_stop"),
   readText: (id: number, seconds: number, area: { x: number; y: number; w: number; h: number }) =>

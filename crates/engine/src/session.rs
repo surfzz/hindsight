@@ -9,7 +9,7 @@ use crate::encode::nal::{NalCodec, ParameterSets};
 use crate::encode::video::{VideoEncoder, VideoSettings};
 use crate::encode::{self, EncoderPreference, VideoCodec};
 use crate::error::{EngineError, Result};
-use crate::grade::{Grade, Grader};
+use crate::grade::{Grade, Grader, Overlay};
 use crate::mux::{self, RecordingWriter, WrittenFile};
 use crate::packet::{Packet, Payload, TrackCodec, TrackInfo};
 use crate::ring::{ReplayRing, RingInfo, Spooler};
@@ -91,6 +91,7 @@ struct CaptureControl {
     refresh: Mutex<Option<String>>,
     fault: Mutex<Option<Fault>>,
     grade: Mutex<Grade>,
+    overlay: Mutex<Option<Overlay>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -458,7 +459,7 @@ impl Recorder {
                 converter,
                 grader: None,
                 grader_failed: false,
-                applied: v.grade,
+                applied: Look { grade: v.grade, overlay: None },
                 last_frame: None,
                 encoder,
                 hub: hub.clone(),
@@ -555,6 +556,10 @@ impl Recorder {
 
     pub fn set_grade(&self, grade: Grade) {
         *self.capture.grade.lock() = grade;
+    }
+
+    pub fn set_overlay(&self, overlay: Option<Overlay>) {
+        *self.capture.overlay.lock() = overlay;
     }
 
     pub fn set_app_gains(&self, gains: std::collections::HashMap<String, f32>) {
@@ -738,6 +743,12 @@ enum Exit {
     TargetLost,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    grade: Grade,
+    overlay: Option<(u64, [u32; 6])>,
+}
+
 struct VideoPipeline {
     d3d: D3d,
     target: CaptureTarget,
@@ -748,7 +759,7 @@ struct VideoPipeline {
     converter: Converter,
     grader: Option<Grader>,
     grader_failed: bool,
-    applied: Grade,
+    applied: Look,
     last_frame: Option<capture::Frame>,
     encoder: VideoEncoder,
     hub: Arc<Hub>,
@@ -772,10 +783,12 @@ impl VideoPipeline {
         &mut self,
         texture: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
         size: (u32, u32),
+        crop: Option<windows::Win32::Foundation::RECT>,
     ) -> windows::Win32::Graphics::Direct3D11::ID3D11Texture2D {
         let grade = *self.control.grade.lock();
-        self.applied = grade;
-        if grade.is_neutral() || self.grader_failed {
+        let overlay = self.control.overlay.lock().clone().filter(|o| o.alpha > 0.002);
+        self.applied = Look { grade, overlay: overlay.as_ref().map(Overlay::key) };
+        if (grade.is_neutral() && overlay.is_none()) || self.grader_failed {
             return texture.clone();
         }
         if self.grader.is_none() {
@@ -791,13 +804,20 @@ impl VideoPipeline {
         let Some(grader) = self.grader.as_mut() else {
             return texture.clone();
         };
-        match grader.apply(texture, size, grade) {
+        match grader.apply(texture, size, crop, grade, overlay.as_ref()) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("capture: color settings failed: {e}");
                 self.grader_failed = true;
                 texture.clone()
             }
+        }
+    }
+
+    fn look(&self) -> Look {
+        Look {
+            grade: *self.control.grade.lock(),
+            overlay: self.control.overlay.lock().as_ref().filter(|o| o.alpha > 0.002).map(Overlay::key),
         }
     }
 
@@ -911,7 +931,7 @@ impl VideoPipeline {
                 }
                 let regrade = fresh.is_none()
                     && current.is_some()
-                    && *self.control.grade.lock() != self.applied;
+                    && self.look() != self.applied;
                 let frame = if regrade { self.last_frame.clone() } else { fresh };
                 if let Some(frame) = frame {
                     let mut free = slots
@@ -928,7 +948,7 @@ impl VideoPipeline {
                     match free {
                         Some(i) => {
                             let texture = slots[i].texture.clone();
-                            let source = self.graded(&frame.texture, frame.size);
+                            let source = self.graded(&frame.texture, frame.size, frame.crop);
                             self.converter
                                 .convert(&source, frame.size, frame.crop, &texture)?;
                             current = Some(i);

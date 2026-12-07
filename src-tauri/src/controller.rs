@@ -116,6 +116,7 @@ pub struct Controller {
     tx: Sender<Command>,
     rx: Mutex<Option<Receiver<Command>>>,
     mic_muted: AtomicBool,
+    overlay: Mutex<Option<hindsight_engine::grade::Overlay>>,
     saving: AtomicBool,
     closing: AtomicBool,
     session_counter: AtomicU64,
@@ -133,6 +134,7 @@ impl Controller {
             tx,
             rx: Mutex::new(Some(rx)),
             mic_muted: AtomicBool::new(false),
+            overlay: Mutex::new(None),
             saving: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             session_counter: AtomicU64::new(1),
@@ -182,6 +184,13 @@ impl Controller {
     pub fn apply_settings(&self, settings: Settings) {
         *self.settings.lock() = settings.clone();
         let _ = self.tx.send(Command::Settings(Box::new(settings)));
+    }
+
+    pub fn set_overlay(&self, overlay: Option<hindsight_engine::grade::Overlay>) {
+        *self.overlay.lock() = overlay.clone();
+        if let Some(r) = self.recorder() {
+            r.set_overlay(overlay);
+        }
     }
 
     pub fn refresh(&self) {
@@ -864,6 +873,7 @@ impl Worker {
             Ok(recorder) => {
                 recorder.set_mic_muted(self.me.mic_muted.load(Relaxed));
                 recorder.set_app_gains(crate::appaudio::recording_gains(s));
+                recorder.set_overlay(self.me.overlay.lock().clone());
                 log::info!(
                     "capturing {} with {} at {}x{}@{}",
                     d.name,

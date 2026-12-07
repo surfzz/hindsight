@@ -12,7 +12,47 @@ pub struct Settings {
     pub audio: Audio,
     pub hotkeys: Hotkeys,
     pub storage: Storage,
+    #[serde(default)]
+    pub now_playing: NowPlaying,
     pub onboarded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NowPlaying {
+    pub enabled: bool,
+    pub on_screen: bool,
+    pub in_clips: bool,
+    pub show: String,
+    pub seconds: u32,
+    pub style: String,
+    pub position: String,
+    pub size: String,
+    pub color: String,
+    pub custom_color: String,
+    pub art: bool,
+    pub progress: bool,
+    pub browsers: bool,
+}
+
+impl Default for NowPlaying {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            on_screen: true,
+            in_clips: true,
+            show: "change".into(),
+            seconds: 6,
+            style: "notch".into(),
+            position: "top".into(),
+            size: "medium".into(),
+            color: "album".into(),
+            custom_color: "#4c7dff".into(),
+            art: true,
+            progress: true,
+            browsers: false,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -24,6 +64,7 @@ impl Default for Settings {
             audio: Audio::default(),
             hotkeys: Hotkeys::default(),
             storage: Storage::default(),
+            now_playing: NowPlaying::default(),
             onboarded: false,
         }
     }

@@ -1528,7 +1528,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hindsight"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "hindsight-engine"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "crossbeam-channel",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "hindsight-media"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "log",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "hindsight-setup"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "tauri-winres",
  "windows",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "hindsight-store"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "parking_lot",

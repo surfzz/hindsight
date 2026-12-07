@@ -12,6 +12,7 @@ mod library;
 mod logging;
 mod media;
 mod memory;
+mod nowplaying;
 mod ocr;
 mod overlay;
 mod paths;
@@ -65,6 +66,8 @@ fn main() {
             hotkeys::start(&handle, &settings.hotkeys);
             state.controller.start();
             appaudio::start(&settings);
+            nowplaying::apply(&settings);
+            nowplaying::start(&handle);
             library::start_maintenance(&handle);
             let g = &settings.general;
             startup::refresh(g.launch_on_startup, g.start_minimized);

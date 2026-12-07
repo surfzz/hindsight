@@ -113,6 +113,7 @@ impl AppState {
         }
         crate::overlay::set_accent(&next.general.accent);
         crate::sound::set_volume(next.general.sound_volume);
+        crate::nowplaying::apply(&next);
         crate::appaudio::apply(&previous, &next);
         crate::tray::set_startup(&self.app, next.general.launch_on_startup);
         self.controller.apply_settings(next.clone());

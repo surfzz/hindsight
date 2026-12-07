@@ -44,6 +44,10 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static MESSAGE: Mutex<Option<(String, String)>> = Mutex::new(None);
 static ACCENT: AtomicU32 = AtomicU32::new(0x4c7dff);
 
+pub fn accent_rgb() -> u32 {
+    ACCENT.load(Relaxed)
+}
+
 pub fn set_accent(name: &str) {
     let rgb = match name {
         "violet" => 0x8b6bff,
