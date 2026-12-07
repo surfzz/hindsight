@@ -12,6 +12,7 @@ use windows::Media::Control::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct Song {
     pub app: String,
+    pub source: String,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -121,7 +122,8 @@ impl Reader {
 
     pub fn current(&mut self, browsers: bool) -> Option<(Song, Session)> {
         let session = self.pick(browsers)?;
-        let app = label(&session.SourceAppUserModelId().ok()?.to_string());
+        let source = session.SourceAppUserModelId().ok()?.to_string();
+        let app = label(&source);
         let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let title = props.Title().map(|t| t.to_string()).unwrap_or_default();
         if title.trim().is_empty() {
@@ -144,7 +146,7 @@ impl Reader {
             duration = end as f64 / 1e7;
             position = ((pos + since) as f64 / 1e7).min(duration.max(0.0));
         }
-        Some((Song { app, title, artist, album, playing, position, duration }, session))
+        Some((Song { app, source, title, artist, album, playing, position, duration }, session))
     }
 }
 
@@ -206,7 +208,7 @@ pub fn art(session: &Session) -> Option<Art> {
 pub fn dominant(bgra: &[u8]) -> [f32; 3] {
     let mut sum = [0f64; 3];
     let mut weight = 0f64;
-    for px in bgra.chunks_exact(4).step_by(3) {
+    for px in bgra.as_chunks::<4>().0.iter().step_by(3) {
         let (b, g, r) = (px[0] as f64 / 255.0, px[1] as f64 / 255.0, px[2] as f64 / 255.0);
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);

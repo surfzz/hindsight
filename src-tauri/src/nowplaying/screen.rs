@@ -1,10 +1,9 @@
-use super::card::Pixels;
+use super::card::{Canvas, Pixels};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromWindow, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromWindow, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -47,6 +46,8 @@ pub fn monitor() -> Monitor {
 pub struct Screen {
     hwnd: HWND,
     shown: bool,
+    canvas: Option<Canvas>,
+    raised: Option<Instant>,
 }
 
 impl Screen {
@@ -74,7 +75,7 @@ impl Screen {
                 None,
             )?;
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            Ok(Self { hwnd, shown: false })
+            Ok(Self { hwnd, shown: false, canvas: None, raised: None })
         }
     }
 
@@ -89,56 +90,41 @@ impl Screen {
     }
 
     pub fn show(&mut self, p: &Pixels, at: POINT, alpha: f32) -> Result<()> {
+        let size = (p.width as i32, p.height as i32);
+        if self.canvas.as_ref().is_none_or(|c| c.size() != size) {
+            self.canvas = None;
+            self.canvas = Canvas::new(size.0, size.1);
+        }
+        let Some(canvas) = self.canvas.as_mut() else {
+            return Ok(());
+        };
+        canvas.bytes().copy_from_slice(&p.data);
         unsafe {
-            let dc = CreateCompatibleDC(None);
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: p.width as i32,
-                    biHeight: -(p.height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = DeleteDC(dc);
-                    return Err(e);
-                }
-            };
-            std::ptr::copy_nonoverlapping(p.data.as_ptr(), bits as *mut u8, p.data.len());
-            let old = SelectObject(dc, bitmap.into());
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
                 SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let r = UpdateLayeredWindow(
+            UpdateLayeredWindow(
                 self.hwnd,
                 None,
                 Some(&at),
-                Some(&SIZE { cx: p.width as i32, cy: p.height as i32 }),
-                Some(dc),
+                Some(&SIZE { cx: size.0, cy: size.1 }),
+                Some(canvas.dc()),
                 Some(&POINT { x: 0, y: 0 }),
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            );
-            SelectObject(dc, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            r?;
+            )?;
             if !self.shown {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 self.shown = true;
             }
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if self.raised.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                self.raised = Some(Instant::now());
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         Ok(())
     }
@@ -149,6 +135,7 @@ impl Screen {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
             self.shown = false;
+            self.raised = None;
         }
     }
 }

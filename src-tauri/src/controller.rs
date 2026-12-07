@@ -186,6 +186,10 @@ impl Controller {
         let _ = self.tx.send(Command::Settings(Box::new(settings)));
     }
 
+    pub fn session_height(&self) -> Option<u32> {
+        self.shared.lock().session.as_ref().map(|s| s.recorder.info().height)
+    }
+
     pub fn set_overlay(&self, overlay: Option<hindsight_engine::grade::Overlay>) {
         *self.overlay.lock() = overlay.clone();
         if let Some(r) = self.recorder() {

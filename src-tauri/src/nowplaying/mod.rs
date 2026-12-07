@@ -1,9 +1,10 @@
 mod card;
 mod media;
 mod screen;
+mod spectrum;
 
 use crate::state::AppState;
-use card::{Opts, Pixels, Style};
+use card::{Opts, Pixels, Renderer, Style};
 use hindsight_engine::grade::{Overlay, OverlayImage};
 use hindsight_store::Settings;
 use media::{Art, Song};
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 
 type Config = hindsight_store::settings::NowPlaying;
 
@@ -92,9 +94,31 @@ fn position(cfg: &Config, style: Style) -> (&'static str, &'static str) {
     (vertical, horizontal)
 }
 
+fn custom(cfg: &Config, style: Style) -> Option<(f32, f32, f32)> {
+    if cfg.position != "custom" {
+        return None;
+    }
+    let fx = if cfg.x.is_finite() { cfg.x.clamp(0.0, 1.0) } else { 0.5 };
+    let fy = if style == Style::Notch || !cfg.y.is_finite() { 0.0 } else { cfg.y.clamp(0.0, 1.0) };
+    let toward = if fy > 0.5 { 1.0 } else { -1.0 };
+    Some((fx, fy, toward))
+}
+
+fn slide_share(style: Style) -> f32 {
+    if style == Style::Notch {
+        1.0
+    } else {
+        0.6
+    }
+}
+
 pub fn clip_overlay(cfg: &Config, style: Style, image: Arc<OverlayImage>, ease: f32) -> Overlay {
-    let (vertical, horizontal) = position(cfg, style);
     let height = style.size().1 / 1080.0 * factor(&cfg.size);
+    if let Some((fx, fy, toward)) = custom(cfg, style) {
+        let slide = (1.0 - ease) * height * slide_share(style);
+        return Overlay { image, x: fx, y: fy + toward * slide, anchor: (fx, fy), height, alpha: ease };
+    }
+    let (vertical, horizontal) = position(cfg, style);
     let (x, ax) = match horizontal {
         "left" => (0.018, 0.0),
         "right" => (0.982, 1.0),
@@ -113,10 +137,17 @@ pub fn clip_overlay(cfg: &Config, style: Style, image: Arc<OverlayImage>, ease: 
 }
 
 fn screen_point(cfg: &Config, style: Style, m: &screen::Monitor, p: &Pixels, ease: f32) -> POINT {
-    let (vertical, horizontal) = position(cfg, style);
     let r = m.rect;
-    let margin = (20.0 * m.scale) as i32;
     let (w, h) = (p.width as i32, p.height as i32);
+    if let Some((fx, fy, toward)) = custom(cfg, style) {
+        let slide = (1.0 - ease) * h as f32 * slide_share(style) * toward;
+        return POINT {
+            x: r.left + ((r.right - r.left - w).max(0) as f32 * fx).round() as i32,
+            y: r.top + ((r.bottom - r.top - h).max(0) as f32 * fy + slide).round() as i32,
+        };
+    }
+    let (vertical, horizontal) = position(cfg, style);
+    let margin = (20.0 * m.scale) as i32;
     let x = match horizontal {
         "left" => r.left + margin,
         "right" => r.right - w - margin,
@@ -150,9 +181,9 @@ pub fn current() -> Option<SongView> {
 
 fn straight_png(p: &Pixels) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(p.data.len());
-    for px in p.data.chunks_exact(4) {
+    for px in p.data.as_chunks::<4>().0 {
         let a = px[3] as u32;
-        let un = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a / 2) / a).min(255) as u8 };
+        let un = |v: u8| ((v as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
         rgba.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), px[3]]);
     }
     crate::imaging::png(&rgba, p.width, p.height)
@@ -177,6 +208,27 @@ pub fn preview(cfg: &Config) -> Option<Preview> {
 struct Shown {
     key: String,
     pixels: Arc<Pixels>,
+    placed: Option<(i32, i32, u8)>,
+}
+
+fn pace(last_frame: &mut Instant, synced: bool, animating: bool) {
+    if !animating {
+        std::thread::sleep(Duration::from_millis(50));
+    } else if synced {
+        let mut flushed = 0;
+        while last_frame.elapsed() < Duration::from_micros(11_000) && flushed < 4 {
+            if unsafe { DwmFlush() }.is_err() {
+                let left = Duration::from_micros(16_667).saturating_sub(last_frame.elapsed());
+                std::thread::sleep(left);
+                break;
+            }
+            flushed += 1;
+        }
+    } else {
+        let left = Duration::from_micros(16_667).saturating_sub(last_frame.elapsed());
+        std::thread::sleep(left);
+    }
+    *last_frame = Instant::now();
 }
 
 pub fn start(app: &AppHandle) {
@@ -199,6 +251,10 @@ fn run(app: &AppHandle) {
     let mut beat = 0.0f32;
     let mut last = Instant::now();
     let mut on_screen: Option<Shown> = None;
+    let mut screen_paint: Option<Renderer> = None;
+    let mut clip_paint: Option<Renderer> = None;
+    let mut last_frame = Instant::now();
+    let mut spectrum = spectrum::Spectrum::new();
     let mut in_clip: Option<(String, Arc<OverlayImage>)> = None;
     let mut clip_set = false;
     loop {
@@ -216,6 +272,7 @@ fn run(app: &AppHandle) {
                 clip_set = false;
             }
             level = 0.0;
+            spectrum.stop();
             *NOW.lock() = None;
             song_key = None;
             announced = None;
@@ -274,6 +331,7 @@ fn run(app: &AppHandle) {
                 clip_set = false;
             }
             on_screen = None;
+            spectrum.stop();
             std::thread::sleep(Duration::from_millis(if visible { 33 } else { 200 }));
             continue;
         };
@@ -281,9 +339,14 @@ fn run(app: &AppHandle) {
             beat += dt;
         }
         let o = opts(&cfg, art.as_ref());
-        let frame = if song.playing { (beat * 14.0) as u64 } else { 0 };
+        let levels = if song.playing {
+            spectrum.follow(&song.source);
+            spectrum.levels(card::bar_count(o.style), dt).unwrap_or_else(|| card::bars(beat, true))
+        } else {
+            card::bars(0.0, false)
+        };
         let base = format!(
-            "{:?}|{}|{}|{}|{}|{}|{:?}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{}|{:?}|{}",
             song.key(),
             song.playing,
             song.position as u64,
@@ -291,9 +354,10 @@ fn run(app: &AppHandle) {
             cfg.art,
             cfg.progress,
             o.tint.map(|v| (v * 255.0) as u8),
-            frame,
             cfg.size
         );
+        let animating = song.playing || (level > 0.0 && level < 1.0);
+        let mut synced = false;
         if cfg.on_screen {
             if screen.is_none() {
                 screen = screen::Screen::new().ok();
@@ -301,17 +365,25 @@ fn run(app: &AppHandle) {
             let m = screen::monitor();
             let scale = m.scale * factor(&cfg.size);
             let key = format!("{base}|{scale}");
-            if on_screen.as_ref().is_none_or(|s| s.key != key) {
-                if let Some(p) = card::render(&song, art.as_ref(), &o, scale, beat) {
-                    on_screen = Some(Shown { key, pixels: Arc::new(p) });
+            if song.playing || on_screen.as_ref().is_none_or(|s| s.key != key) {
+                if screen_paint.is_none() {
+                    screen_paint = Renderer::new();
+                }
+                if let Some(p) = screen_paint.as_mut().and_then(|r| r.render(&key, &song, art.as_ref(), &o, scale, levels)) {
+                    on_screen = Some(Shown { key, pixels: Arc::new(p), placed: None });
                 }
             }
-            if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_ref()) {
+            if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_mut()) {
                 let at = screen_point(&cfg, o.style, &m, &shown.pixels, e);
-                let _ = s.show(&shown.pixels, at, e);
+                let placed = Some((at.x, at.y, (e.clamp(0.0, 1.0) * 255.0).round() as u8));
+                if shown.placed != placed && s.show(&shown.pixels, at, e).is_ok() {
+                    shown.placed = placed;
+                }
+                synced = true;
             }
         } else if let Some(s) = screen.as_mut() {
             s.hide();
+            on_screen = None;
         }
         if let Some(s) = screen.as_ref() {
             s.pump();
@@ -321,8 +393,11 @@ fn run(app: &AppHandle) {
             if let Some(h) = height {
                 let scale = h as f32 / 1080.0 * factor(&cfg.size);
                 let key = format!("{base}|{scale}");
-                if in_clip.as_ref().is_none_or(|(k, _)| *k != key) {
-                    if let Some(p) = card::render(&song, art.as_ref(), &o, scale, beat) {
+                if song.playing || in_clip.as_ref().is_none_or(|(k, _)| *k != key) {
+                    if clip_paint.is_none() {
+                        clip_paint = Renderer::new();
+                    }
+                    if let Some(p) = clip_paint.as_mut().and_then(|r| r.render(&key, &song, art.as_ref(), &o, scale, levels)) {
                         let image = Arc::new(OverlayImage {
                             pixels: p.data,
                             width: p.width,
@@ -341,13 +416,13 @@ fn run(app: &AppHandle) {
             set_clip(app, None);
             clip_set = false;
         }
-        std::thread::sleep(Duration::from_millis(33));
+        pace(&mut last_frame, synced, animating);
     }
 }
 
 fn clip_height(app: &AppHandle) -> Option<u32> {
     let state = app.try_state::<AppState>()?;
-    state.controller.status().session.map(|s| s.height)
+    state.controller.session_height()
 }
 
 fn set_clip(app: &AppHandle, overlay: Option<Overlay>) {
@@ -359,6 +434,7 @@ fn set_clip(app: &AppHandle, overlay: Option<Overlay>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::RECT;
 
     fn cfg(style: &str, position: &str) -> Config {
         Config { style: style.into(), position: position.into(), ..Config::default() }
@@ -385,6 +461,25 @@ mod tests {
         assert!((o.y - 0.97).abs() < 1e-6);
         let big = clip_overlay(&Config { size: "large".into(), ..cfg("card", "top") }, Style::Card, image(), 1.0);
         assert!(big.height > o.height);
+    }
+
+    #[test]
+    fn dragged_overlays_stay_inside_the_frame() {
+        let c = Config { x: 1.0, y: 1.0, ..cfg("card", "custom") };
+        let o = clip_overlay(&c, Style::Card, image(), 1.0);
+        assert_eq!((o.x, o.y, o.anchor), (1.0, 1.0, (1.0, 1.0)));
+        let coming = clip_overlay(&c, Style::Card, image(), 0.0);
+        assert!(coming.y > 1.0);
+        let wild = Config { x: 7.0, y: -3.0, ..cfg("pill", "custom") };
+        let o = clip_overlay(&wild, Style::Pill, image(), 1.0);
+        assert_eq!((o.x, o.y), (1.0, 0.0));
+        let notch = Config { x: 0.25, y: 0.8, ..cfg("notch", "custom") };
+        let o = clip_overlay(&notch, Style::Notch, image(), 1.0);
+        assert_eq!((o.x, o.y, o.anchor), (0.25, 0.0, (0.25, 0.0)));
+        let m = screen::Monitor { rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, scale: 1.0 };
+        let p = Pixels { data: vec![], width: 380, height: 96 };
+        let at = screen_point(&Config { x: 0.5, y: 1.0, ..cfg("card", "custom") }, Style::Card, &m, &p, 1.0);
+        assert_eq!((at.x, at.y), (770, 984));
     }
 
     #[test]

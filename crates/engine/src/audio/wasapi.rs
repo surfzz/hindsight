@@ -181,6 +181,27 @@ impl CaptureStream {
         }
     }
 
+    pub fn samples(&mut self, out: &mut Vec<[f32; 2]>) -> Result<()> {
+        match &self.reader {
+            Reader::Device(capture) => unsafe {
+                read_packets(capture, |_, frames, samples| match samples {
+                    Some(s) => out.extend_from_slice(s),
+                    None => out.extend(std::iter::repeat_n([0.0; 2], frames as usize)),
+                })
+            },
+            Reader::Eager(c) => {
+                for chunk in c.take()? {
+                    if chunk.samples.is_empty() {
+                        out.extend(std::iter::repeat_n([0.0; 2], chunk.frames as usize));
+                    } else {
+                        out.extend_from_slice(&chunk.samples);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub fn default_changed(&self) -> bool {
         let flow = match &self.source {
             Source::Loopback(None) | Source::AllButUs => eRender,

@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, D2D1_ARC_SEGMENT,
     D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -22,7 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, DIB_RGB_COLORS,
+    BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,16 +179,6 @@ impl Painter<'_> {
         Ok(())
     }
 
-    unsafe fn bars(&self, x: f32, cy: f32, height: f32, levels: [f32; 5], count: usize, width: f32, tint: [f32; 3]) -> Result<()> {
-        let b = self.brush(c(tint[0], tint[1], tint[2], 1.0))?;
-        for (i, l) in levels.iter().take(count).enumerate() {
-            let h = (height * l).max(width);
-            let left = x + i as f32 * width * 2.0;
-            self.rt.FillRoundedRectangle(&rr(left, cy - h / 2.0, left + width, cy + h / 2.0, width / 2.0), &b);
-        }
-        Ok(())
-    }
-
     unsafe fn progress(&self, l: f32, r: f32, y: f32, thick: f32, fraction: f32, tint: [f32; 3]) -> Result<()> {
         let track = self.brush(c(1.0, 1.0, 1.0, 0.16))?;
         self.rt.FillRoundedRectangle(&rr(l, y, r, y + thick, thick / 2.0), &track);
@@ -252,12 +242,73 @@ fn fraction(song: &Song) -> f32 {
     }
 }
 
-unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts, beat: f32) -> Result<()> {
+struct BarSpot {
+    x: f32,
+    cy: f32,
+    height: f32,
+    count: usize,
+    width: f32,
+    tint: [f32; 3],
+}
+
+fn bar_spot(o: &Opts) -> BarSpot {
+    let (w, h) = o.style.size();
+    let t = o.tint;
+    match o.style {
+        Style::Notch => BarSpot { x: w - 18.0 - 36.0, cy: 28.0, height: 20.0, count: 4, width: 3.0, tint: t },
+        Style::Card => BarSpot {
+            x: w - 48.0,
+            cy: h / 2.0 - 6.0,
+            height: 30.0,
+            count: 5,
+            width: 3.5,
+            tint: [t[0] * 0.4 + 0.6, t[1] * 0.4 + 0.6, t[2] * 0.4 + 0.6],
+        },
+        Style::Pill => BarSpot { x: w - 34.0, cy: h / 2.0, height: 18.0, count: 4, width: 2.5, tint: t },
+    }
+}
+
+pub fn bar_count(style: Style) -> usize {
+    bar_spot(&Opts { style, art: false, progress: false, tint: [0.0; 3] }).count
+}
+
+fn draw_bars(data: &mut [u8], width: usize, height: usize, spot: &BarSpot, levels: [f32; 5], scale: f32) {
+    let t = spot.tint;
+    let color = [t[2] * 255.0, t[1] * 255.0, t[0] * 255.0];
+    let r = spot.width * scale / 2.0;
+    let cy = spot.cy * scale;
+    for (i, l) in levels.iter().take(spot.count).enumerate() {
+        let h = (spot.height * l).max(spot.width) * scale;
+        let cx = (spot.x + i as f32 * spot.width * 2.0) * scale + r;
+        let half = (h / 2.0 - r).max(0.0);
+        let x0 = (cx - r - 1.0).floor().max(0.0) as usize;
+        let x1 = ((cx + r + 1.0).ceil().max(0.0) as usize).min(width);
+        let y0 = (cy - h / 2.0 - 1.0).floor().max(0.0) as usize;
+        let y1 = ((cy + h / 2.0 + 1.0).ceil().max(0.0) as usize).min(height);
+        for y in y0..y1 {
+            let dy = ((y as f32 + 0.5 - cy).abs() - half).max(0.0);
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let cover = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                if cover <= 0.0 {
+                    continue;
+                }
+                let k = (y * width + x) * 4;
+                let keep = 1.0 - cover;
+                for (c, value) in color.iter().enumerate() {
+                    data[k + c] = (value * cover + data[k + c] as f32 * keep).round() as u8;
+                }
+                data[k + 3] = (255.0 * cover + data[k + 3] as f32 * keep).round() as u8;
+            }
+        }
+    }
+}
+
+unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts) -> Result<()> {
     let (w, h) = o.style.size();
     let t = o.tint;
     let white = c(0.97, 0.97, 0.98, 1.0);
     let dim = c(0.97, 0.97, 0.98, 0.62);
-    let levels = bars(beat, song.playing);
     let artist = if song.artist.trim().is_empty() { song.app.clone() } else { song.artist.clone() };
     match o.style {
         Style::Notch => {
@@ -271,7 +322,6 @@ unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts, beat: f32
             let right = w - 18.0 - 46.0;
             p.text(&song.title, 14.0, 600, D2D_RECT_F { left: x, top: 8.0, right, bottom: 29.0 }, white)?;
             p.text(&artist, 12.0, 400, D2D_RECT_F { left: x, top: 28.0, right, bottom: 46.0 }, dim)?;
-            p.bars(w - 18.0 - 36.0, 28.0, 20.0, levels, 4, 3.0, t)?;
             if o.progress {
                 p.progress(x, w - 18.0 - 16.0, h - 9.0, 2.5, fraction(song), t)?;
             }
@@ -299,7 +349,6 @@ unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts, beat: f32
             let right = w - 60.0;
             p.text(&song.title, 17.0, 650, D2D_RECT_F { left: x, top: 14.0, right, bottom: 40.0 }, white)?;
             p.text(&artist.to_uppercase(), 11.5, 500, D2D_RECT_F { left: x, top: 40.0, right, bottom: 58.0 }, c(t[0] * 0.5 + 0.5, t[1] * 0.5 + 0.5, t[2] * 0.5 + 0.5, 0.85))?;
-            p.bars(w - 48.0, h / 2.0 - 6.0, 30.0, levels, 5, 3.5, [t[0] * 0.4 + 0.6, t[1] * 0.4 + 0.6, t[2] * 0.4 + 0.6])?;
             if o.progress {
                 p.progress(x, w - 24.0, h - 24.0, 4.0, fraction(song), [t[0] * 0.5 + 0.5, t[1] * 0.5 + 0.5, t[2] * 0.5 + 0.5])?;
             }
@@ -316,75 +365,143 @@ unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts, beat: f32
             let right = w - 44.0;
             p.text(&song.title, 13.0, 600, D2D_RECT_F { left: x, top: 6.0, right, bottom: 25.0 }, white)?;
             p.text(&artist, 11.0, 400, D2D_RECT_F { left: x, top: 24.0, right, bottom: 41.0 }, dim)?;
-            p.bars(w - 34.0, h / 2.0, 18.0, levels, 4, 2.5, t)?;
         }
     }
     Ok(())
 }
 
-pub fn render(song: &Song, art: Option<&Art>, o: &Opts, scale: f32, beat: f32) -> Option<Pixels> {
-    let (dw, dh) = o.style.size();
-    let width = (dw * scale).ceil() as i32;
-    let height = (dh * scale).ceil() as i32;
-    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return None;
-    }
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        let Ok(bitmap) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(dc);
-            return None;
-        };
-        let old = SelectObject(dc, bitmap.into());
-        let result = (|| -> Result<Vec<u8>> {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let target: ID2D1DCRenderTarget = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+pub(super) struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    pub(super) fn new(width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
                 },
-                dpiX: 96.0 * scale,
-                dpiY: 96.0 * scale,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            })?;
-            target.BindDC(dc, &RECT { left: 0, top: 0, right: width, bottom: height })?;
-            let rt: ID2D1RenderTarget = target.cast()?;
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            rt.BeginDraw();
-            rt.Clear(Some(&c(0.0, 0.0, 0.0, 0.0)));
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let painter = Painter { rt: &rt, factory: &factory, dw: &dw };
-            let painted = paint(&painter, song, art, o, beat);
-            rt.EndDraw(None, None)?;
-            painted?;
-            let len = (width * height * 4) as usize;
-            Ok(std::slice::from_raw_parts(bits as *const u8, len).to_vec())
-        })();
-        SelectObject(dc, old);
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(dc);
-        result.ok().map(|data| Pixels { data, width: width as u32, height: height as u32 })
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let old = SelectObject(dc, bitmap.into());
+            Some(Self { dc, bitmap, old, bits: bits as *mut u8, width, height })
+        }
     }
+
+    pub(super) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(super) fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+
+    pub(super) fn bytes(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.width * self.height * 4) as usize) }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+pub struct Renderer {
+    factory: ID2D1Factory,
+    dw: IDWriteFactory,
+    target: ID2D1DCRenderTarget,
+    canvas: Option<Canvas>,
+    base: Option<(String, Vec<u8>)>,
+}
+
+impl Renderer {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
+            let target = factory
+                .CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                })
+                .ok()?;
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            Some(Self { factory, dw, target, canvas: None, base: None })
+        }
+    }
+
+    pub fn render(&mut self, key: &str, song: &Song, art: Option<&Art>, o: &Opts, scale: f32, levels: [f32; 5]) -> Option<Pixels> {
+        let (dw, dh) = o.style.size();
+        let width = (dw * scale).ceil() as i32;
+        let height = (dh * scale).ceil() as i32;
+        if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+            return None;
+        }
+        if self.canvas.as_ref().is_none_or(|c| c.width != width || c.height != height) {
+            self.canvas = None;
+            self.base = None;
+            self.canvas = Some(Canvas::new(width, height)?);
+        }
+        let canvas = self.canvas.as_mut()?;
+        if self.base.as_ref().is_none_or(|(k, _)| k != key) {
+            self.base = None;
+            unsafe {
+                self.target.BindDC(canvas.dc, &RECT { left: 0, top: 0, right: width, bottom: height }).ok()?;
+                self.target.SetDpi(96.0 * scale, 96.0 * scale);
+                let rt: ID2D1RenderTarget = self.target.cast().ok()?;
+                let painter = Painter { rt: &rt, factory: &self.factory, dw: &self.dw };
+                canvas.bytes().fill(0);
+                rt.BeginDraw();
+                rt.Clear(Some(&c(0.0, 0.0, 0.0, 0.0)));
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                let painted = paint(&painter, song, art, o);
+                rt.EndDraw(None, None).ok()?;
+                painted.ok()?;
+            }
+            self.base = Some((key.to_string(), canvas.bytes().to_vec()));
+        }
+        let mut data = self.base.as_ref()?.1.clone();
+        draw_bars(&mut data, width as usize, height as usize, &bar_spot(o), levels, scale);
+        Some(Pixels { data, width: width as u32, height: height as u32 })
+    }
+}
+
+pub fn render(song: &Song, art: Option<&Art>, o: &Opts, scale: f32, beat: f32) -> Option<Pixels> {
+    Renderer::new()?.render("", song, art, o, scale, bars(beat, song.playing))
 }
 
 pub fn sample() -> Song {
     Song {
         app: "Spotify".into(),
+        source: String::new(),
         title: "Neon Coastline".into(),
         artist: "Violet Static".into(),
         album: String::new(),
@@ -411,6 +528,31 @@ mod tests {
             if style != Style::Card {
                 assert!(clear > 0, "{style:?} has no transparent corners");
             }
+        }
+    }
+
+    #[test]
+    fn cached_frames_match_full_renders_and_are_fast() {
+        for style in [Style::Notch, Style::Card, Style::Pill] {
+            let o = Opts { style, art: true, progress: true, tint: [0.6, 0.4, 0.9] };
+            let song = sample();
+            let mut r = Renderer::new().unwrap();
+            r.render("k", &song, None, &o, 1.5, bars(0.0, true)).unwrap();
+            let t = std::time::Instant::now();
+            let mut last = None;
+            for i in 1..=120 {
+                last = r.render("k", &song, None, &o, 1.5, bars(i as f32 / 60.0, true));
+            }
+            let per = t.elapsed().as_secs_f64() * 1000.0 / 120.0;
+            let cached = last.unwrap();
+            let full = render(&song, None, &o, 1.5, 2.0).unwrap();
+            assert_eq!(cached.data, full.data, "{style:?}");
+            let quiet = r.render("k", &song, None, &o, 1.5, [0.2; 5]).unwrap();
+            let loud = r.render("k", &song, None, &o, 1.5, [1.0; 5]).unwrap();
+            let changed = quiet.data.iter().zip(&loud.data).filter(|(a, b)| a != b).count();
+            assert!(changed > 100, "{style:?} bars changed only {changed} bytes");
+            println!("{style:?}: {per:.3} ms per frame");
+            assert!(per < 4.0, "{style:?} took {per:.3} ms per frame");
         }
     }
 

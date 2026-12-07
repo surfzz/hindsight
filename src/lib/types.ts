@@ -299,7 +299,9 @@ export interface NowPlaying {
   show: "change" | "always";
   seconds: number;
   style: "notch" | "card" | "pill";
-  position: "top-left" | "top" | "top-right" | "bottom-left" | "bottom-right";
+  position: "top-left" | "top" | "top-right" | "bottom-left" | "bottom-right" | "custom";
+  x: number;
+  y: number;
   size: "small" | "medium" | "large";
   color: "album" | "accent" | "custom";
   customColor: string;

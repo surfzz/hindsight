@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
 import { Music2 } from "lucide-react";
 import { ColorPicker } from "@/components/ui/color";
 import { Segmented, Slider } from "@/components/ui/form";
@@ -51,47 +52,101 @@ function StyleTile({ config, value, label, chosen, onPick }: { config: NowPlayin
   );
 }
 
-function Stage({ config }: { config: NowPlaying }) {
-  const { data } = usePreview(config);
+type Spot = { left: number; top: number };
+
+function presetSpot(config: NowPlaying, cw: number, ch: number): Spot {
   const notch = config.style === "notch";
-  const bottom = !notch && config.position.startsWith("bottom");
-  const align = config.position.endsWith("left") ? "justify-start" : config.position.endsWith("right") ? "justify-end" : "justify-center";
+  const p = config.position;
+  const [x, ax] = p.endsWith("left") ? [0.018, 0] : p.endsWith("right") ? [0.982, 1] : [0.5, 0.5];
+  const bottom = !notch && p.startsWith("bottom");
+  const [y, ay] = bottom ? [0.97, 1] : notch ? [0, 0] : [0.03, 0];
+  return { left: x - ax * cw, top: y - ay * ch };
+}
+
+function Stage({ config, disabled, onPlace }: { config: NowPlaying; disabled: boolean; onPlace: (x: number, y: number) => void }) {
+  const { data } = usePreview(config);
+  const stage = useRef<HTMLDivElement>(null);
+  const grab = useRef<{ dx: number; dy: number } | null>(null);
+  const [drag, setDrag] = useState<{ x: number; y: number; snapped: boolean } | null>(null);
+  const notch = config.style === "notch";
+  const cw = data ? data.width / 2 / 1920 : 0;
+  const ch = data ? data.height / 2 / 1080 : 0;
+  const free = (x: number, y: number): Spot => ({ left: x * (1 - cw), top: y * (1 - ch) });
+  const spot = drag ? free(drag.x, drag.y) : config.position === "custom" ? free(config.x, notch ? 0 : config.y) : presetSpot(config, cw, ch);
+
+  const place = (e: React.PointerEvent) => {
+    const box = stage.current?.getBoundingClientRect();
+    if (!box || !grab.current) return null;
+    const left = (e.clientX - box.left) / box.width - grab.current.dx;
+    const top = (e.clientY - box.top) / box.height - grab.current.dy;
+    let x = Math.min(1, Math.max(0, cw < 1 ? left / (1 - cw) : 0.5));
+    const y = notch ? 0 : Math.min(1, Math.max(0, ch < 1 ? top / (1 - ch) : 0));
+    const snapped = Math.abs(x - 0.5) < 0.025;
+    if (snapped) x = 0.5;
+    return { x, y, snapped };
+  };
+
   return (
     <div className="flex flex-col gap-2">
       <div
-        className={cn(
-          "relative flex aspect-video w-full overflow-hidden rounded-xl ring-1 ring-line",
-          bottom ? "items-end" : "items-start",
-          align,
-          notch ? "px-[6%]" : "p-[3%]",
-        )}
+        ref={stage}
+        className="relative aspect-video w-full touch-none overflow-hidden rounded-xl ring-1 ring-line select-none"
         style={{
           background:
             "radial-gradient(ellipse at 30% 70%, rgba(255,140,60,0.35), transparent 55%), radial-gradient(ellipse at 75% 30%, rgba(80,120,255,0.4), transparent 60%), linear-gradient(160deg, #10172b, #241532 55%, #0d1a22)",
         }}
       >
+        {drag?.snapped && <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/35" />}
         {data && (
           <img
             src={`data:image/png;base64,${data.image}`}
-            alt="Preview of the now playing overlay"
+            alt="Preview of the now playing overlay. Drag it to move it."
             draggable={false}
-            className="relative transition-all duration-200"
-            style={{ width: `${(data.width / 2 / 1920) * 100}%` }}
+            onPointerDown={(e) => {
+              if (disabled || e.button !== 0) return;
+              const box = stage.current?.getBoundingClientRect();
+              if (!box) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              grab.current = { dx: (e.clientX - box.left) / box.width - spot.left, dy: (e.clientY - box.top) / box.height - spot.top };
+              const at = place(e);
+              if (at) setDrag(at);
+            }}
+            onPointerMove={(e) => {
+              if (!grab.current) return;
+              const at = place(e);
+              if (at) setDrag(at);
+            }}
+            onPointerUp={(e) => {
+              const at = grab.current ? place(e) : null;
+              grab.current = null;
+              setDrag(null);
+              if (at) onPlace(at.x, at.y);
+            }}
+            onPointerCancel={() => {
+              grab.current = null;
+              setDrag(null);
+            }}
+            className={cn(
+              "absolute",
+              disabled ? "cursor-default" : drag ? "cursor-grabbing" : "cursor-grab",
+              !drag && "transition-[left,top] duration-200",
+            )}
+            style={{ width: `${cw * 100}%`, left: `${spot.left * 100}%`, top: `${spot.top * 100}%` }}
           />
         )}
-        <span className="pointer-events-none absolute right-3 bottom-2 text-xs text-white/45">As it looks in a clip</span>
       </div>
       <p className="flex items-center gap-2 text-sm text-dim">
         <Music2 className="size-4 shrink-0" />
         {data?.song ? (
-          <span className="truncate">
+          <span className="min-w-0 flex-1 truncate">
             {data.song.app} {data.song.playing ? "is playing" : "is paused on"}{" "}
             <span className="text-ink">{data.song.title}</span>
             {data.song.artist && ` by ${data.song.artist}`}
           </span>
         ) : (
-          <span>Nothing is playing right now, so the preview shows a sample song.</span>
+          <span className="min-w-0 flex-1">Nothing is playing right now, so the preview shows a sample song.</span>
         )}
+        <span className="shrink-0 text-xs text-faint">As it looks in a clip. Drag it to move it.</span>
       </p>
     </div>
   );
@@ -121,7 +176,7 @@ export function NowPlayingTab() {
         />
         <Row label="Preview" stacked disabled={!n.enabled}>
           <div className="w-full">
-            <Stage config={n} />
+            <Stage config={n} disabled={!n.enabled} onPlace={(x, y) => set({ position: "custom", x, y })} />
           </div>
         </Row>
       </Group>
@@ -134,7 +189,7 @@ export function NowPlayingTab() {
             ))}
           </div>
         </Row>
-        <Row label="Position">
+        <Row label="Position" hint={n.position === "custom" ? "Placed by dragging it in the preview." : "Or drag it in the preview."}>
           <Segmented
             label="Position"
             value={n.position}
