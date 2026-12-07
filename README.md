@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.1.0.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.1.1.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.1.0.exe
+Get-FileHash .\Hindsight-Setup-1.1.1.exe
 ```
 
 ## Is it safe?
@@ -52,6 +52,8 @@ The source is here so anyone can check. In short:
 * **Colors per game**: give each game its own brightness, contrast, and saturation. It is applied on
   the graphics card while recording, so clips are saved that way.
 * **Gradient theme**: pick two colors and an angle, and the whole app takes them on.
+* **Drag clips out**: drag a clip from the library straight into Discord, a folder, or any app
+  that takes files.
 * **Zoom while watching**: scroll over a clip to zoom in where the cursor is, drag to look around,
   0 to go back.
 * **Library** with search, filters, favorites, collections, hover previews, and import.
