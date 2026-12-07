@@ -4,6 +4,7 @@ mod appaudio;
 mod commands;
 mod controller;
 mod display;
+mod dragout;
 mod exports;
 mod hotkeys;
 mod imaging;

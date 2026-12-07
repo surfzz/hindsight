@@ -49,6 +49,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         library::import_files,
         library::trim_clip,
         library::reveal_clip,
+        library::drag_clips,
         library::read_text,
         library::shrink_clips,
         library::shrink_info,

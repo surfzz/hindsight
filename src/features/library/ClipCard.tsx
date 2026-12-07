@@ -1,7 +1,7 @@
 import { Check, Ellipsis, FileWarning, Star, Trash2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ContextMenu, Menu } from "@/components/ui/menu";
-import { media } from "@/lib/api";
+import { api, media } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
 import type { Clip } from "@/lib/types";
@@ -60,6 +60,32 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
   );
 }
 
+export function useDragOut(ids: () => number[]) {
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const dragged = useRef(0);
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      start.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const s = start.current;
+      if (!s || (e.buttons & 1) === 0) {
+        start.current = null;
+        return;
+      }
+      if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < 8) return;
+      start.current = null;
+      dragged.current = Date.now();
+      void api.dragClips(ids()).catch(() => {});
+    },
+    onPointerUp: () => {
+      start.current = null;
+    },
+    onDragStart: (e: React.DragEvent) => e.preventDefault(),
+    wasDragged: () => Date.now() - dragged.current < 800,
+  };
+}
+
 export const ClipCard = memo(function ClipCard({
   clip,
   selected,
@@ -74,9 +100,14 @@ export const ClipCard = memo(function ClipCard({
   onToggle?: (clip: Clip, e: MouseEvent) => void;
 }) {
   const menu = clipMenu(clip, () => onOpen(clip));
+  const drag = useDragOut(() => [clip.id]);
   return (
     <ContextMenu items={menu}>
       <article
+        onPointerDown={drag.onPointerDown}
+        onPointerMove={drag.onPointerMove}
+        onPointerUp={drag.onPointerUp}
+        onDragStart={drag.onDragStart}
         className={cn(
           "group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform] duration-150",
           selected
@@ -84,6 +115,7 @@ export const ClipCard = memo(function ClipCard({
             : "border-line hover:border-line-strong hover:bg-raised",
         )}
         onClick={(e) => {
+          if (drag.wasDragged()) return;
           if (selecting && onToggle) onToggle(clip, e);
           else if (e.ctrlKey && onToggle) onToggle(clip, e);
           else onOpen(clip);

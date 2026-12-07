@@ -38,6 +38,7 @@ export const api = {
   trimClip: (id: number, inMs: number, outMs: number, lossless: boolean) =>
     invoke<T.Clip>("trim_clip", { id, inMs, outMs, lossless }),
   revealClip: (id: number) => invoke<void>("reveal_clip", { id }),
+  dragClips: (ids: number[]) => invoke<void>("drag_clips", { ids }),
   collections: () => invoke<T.Collection[]>("list_collections"),
   createCollection: (name: string, clips: number[]) =>
     invoke<number>("create_collection", { name, clips }),

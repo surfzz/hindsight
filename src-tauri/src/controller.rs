@@ -620,6 +620,11 @@ impl Worker {
                         vec![now + Duration::from_millis(1500), now + Duration::from_secs(5)];
                     self.follow_foreground();
                     self.reconcile();
+                } else if self.mode() == CaptureMode::Monitor {
+                    let now = Instant::now();
+                    self.recheck =
+                        vec![now + Duration::from_millis(1500), now + Duration::from_secs(5)];
+                    self.reconcile();
                 } else if self.mode() == CaptureMode::Window && self.session_id().is_none() {
                     self.reconcile();
                 }
@@ -811,8 +816,12 @@ impl Worker {
                         if c.desired.game != d.game && d.game.is_some() {
                             if let Some(x) = self.me.shared.lock().session.as_mut() {
                                 x.desired.game = d.game.clone();
+                                x.desired.pid = d.pid;
                             }
+                            log::info!("now playing {} on {}", d.game.as_deref().unwrap_or(""), d.name);
+                            self.me.publish();
                         }
+                        c.recorder.set_grade(grade_for(&s, d.game.as_deref()));
                         return;
                     }
                     if alive && c.recorder.recording().is_some() {
