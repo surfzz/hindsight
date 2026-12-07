@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.2.2.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.2.3.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.2.2.exe
+Get-FileHash .\Hindsight-Setup-1.2.3.exe
 ```
 
 ## Is it safe?
@@ -55,8 +55,8 @@ The source is here so anyone can check. In short:
 * **Drag clips out**: drag a clip from the library straight into Discord, a folder, or any app
   that takes files.
 * **Now playing**: the song from Spotify, Apple Music, TIDAL and other players, as a notch, a
-  glass card, or a pill, on your screen, in your clips, or both. Drag it wherever you want it, and
-  choose whether it shows when you share your screen.
+  glass card, or a pill, on your screen, in your clips, or both. Drag it wherever you want it. It
+  is an ordinary window, so it shows in screen shares and is never hidden from capture.
   Shown when the song changes or the whole time, colored from the cover art or your own color, with
   an equalizer that follows the music. Read from Windows' media controls and the player's own
   sound, on your PC.

@@ -359,7 +359,7 @@ fn run(app: &AppHandle) {
         );
         let animating = song.playing || (level > 0.0 && level < 1.0);
         let mut synced = false;
-        let mut shared_on: Option<String> = None;
+        let mut shown_on: Option<String> = None;
         if cfg.on_screen {
             if screen.is_none() {
                 screen = screen::Screen::new().ok();
@@ -376,10 +376,7 @@ fn run(app: &AppHandle) {
                 }
             }
             if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_mut()) {
-                s.share(cfg.shares);
-                if cfg.shares {
-                    shared_on = Some(m.device.clone());
-                }
+                shown_on = Some(m.device.clone());
                 let at = screen_point(&cfg, o.style, &m, &shown.pixels, e);
                 let placed = Some((at.x, at.y, (e.clamp(0.0, 1.0) * 255.0).round() as u8));
                 if shown.placed != placed && s.show(&shown.pixels, at, e).is_ok() {
@@ -397,7 +394,7 @@ fn run(app: &AppHandle) {
         if capture.0.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
             capture = (Some(now), session_view(app));
         }
-        let doubled = matches!((&shared_on, &capture.1), (Some(a), Some((_, Some(b)))) if a == b);
+        let doubled = matches!((&shown_on, &capture.1), (Some(a), Some((_, Some(b)))) if a == b);
         if cfg.in_clips && doubled {
             if clip_set {
                 set_clip(app, None);

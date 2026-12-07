@@ -10,9 +10,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, PeekMessageW,
-    RegisterClassW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
+    RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -53,7 +53,6 @@ pub struct Screen {
     shown: bool,
     canvas: Option<Canvas>,
     raised: Option<Instant>,
-    hidden_from_capture: bool,
 }
 
 impl Screen {
@@ -80,7 +79,7 @@ impl Screen {
                 Some(instance.into()),
                 None,
             )?;
-            Ok(Self { hwnd, shown: false, canvas: None, raised: None, hidden_from_capture: false })
+            Ok(Self { hwnd, shown: false, canvas: None, raised: None })
         }
     }
 
@@ -132,15 +131,6 @@ impl Screen {
             }
         }
         Ok(())
-    }
-
-    pub fn share(&mut self, visible: bool) {
-        if self.hidden_from_capture == visible {
-            let affinity = if visible { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
-            if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) }.is_ok() {
-                self.hidden_from_capture = !visible;
-            }
-        }
     }
 
     pub fn hide(&mut self) {

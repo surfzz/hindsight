@@ -265,13 +265,6 @@ export function NowPlayingTab() {
           onChange={(v) => set({ onScreen: v })}
         />
         <Toggle
-          label="Show in screen shares"
-          hint="Lets Discord, OBS and others see it when you share or stream your screen. Off keeps it on your screen only."
-          checked={n.shares}
-          disabled={!n.onScreen}
-          onChange={(v) => set({ shares: v })}
-        />
-        <Toggle
           label="In your clips"
           hint="Drawn into the recording itself, so it is in every clip and recording."
           checked={n.inClips}
