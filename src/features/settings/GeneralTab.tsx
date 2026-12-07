@@ -1,5 +1,7 @@
-import { Check } from "lucide-react";
+import { ArrowLeftRight, Check } from "lucide-react";
 import { useEffect, useState } from "react";
+import { IconButton } from "@/components/ui/button";
+import { AngleDial, ColorPicker } from "@/components/ui/color";
 import { Slider } from "@/components/ui/form";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -34,67 +36,81 @@ const ACCENTS: {
 function GradientEditor() {
   const [s, patch] = useSettings();
   const g = s.general;
+  const [stop, setStop] = useState<"from" | "to">("from");
   const set = (from: string, to: string, angle: number) =>
     patch((d) => {
       d.general.gradientFrom = from;
       d.general.gradientTo = to;
       d.general.gradientAngle = angle;
     });
+  const current = stop === "from" ? g.gradientFrom : g.gradientTo;
+  const stopButton = (which: "from" | "to", label: string, color: string) => (
+    <button
+      type="button"
+      aria-pressed={stop === which}
+      onClick={() => setStop(which)}
+      className={cn(
+        "flex h-10 items-center gap-2.5 rounded-lg border pr-3 pl-1.5 text-left transition-colors",
+        stop === which ? "border-accent-fg bg-accent-soft" : "border-line bg-raised hover:bg-hover",
+      )}
+    >
+      <span className="size-7 rounded-md ring-1 ring-tint/20" style={{ background: color }} />
+      <span className="leading-tight">
+        <span className="block text-xs text-dim">{label}</span>
+        <span className="num block text-sm uppercase">{color}</span>
+      </span>
+    </button>
+  );
   return (
     <Row label="Gradient" stacked>
-      <div className="flex w-full flex-col gap-3">
-        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Gradient presets">
-          {GRADIENTS.map((p) => {
-            const chosen = p.from === g.gradientFrom && p.to === g.gradientTo && p.angle === g.gradientAngle;
-            return (
-              <button
-                key={p.label}
-                type="button"
-                role="radio"
-                aria-checked={chosen}
-                aria-label={p.label}
-                title={p.label}
-                onClick={() => set(p.from, p.to, p.angle)}
-                className={cn(
-                  "h-8 w-12 rounded-md ring-1 transition-shadow",
-                  chosen ? "ring-2 ring-accent-fg" : "ring-tint/20 hover:ring-tint/40",
-                )}
-                style={{ background: `linear-gradient(${p.angle}deg, ${p.from}, ${p.to})` }}
-              />
-            );
-          })}
-        </div>
-        <div className="flex items-center gap-4">
-          <ColorField label="From" value={g.gradientFrom} onChange={(v) => set(v, g.gradientTo, g.gradientAngle)} />
-          <ColorField label="To" value={g.gradientTo} onChange={(v) => set(g.gradientFrom, v, g.gradientAngle)} />
-          <span className="text-sm text-dim">Angle</span>
-          <Slider
-            label="Gradient angle"
-            min={0}
-            max={360}
-            step={5}
-            value={g.gradientAngle}
-            onChange={(v) => set(g.gradientFrom, g.gradientTo, v)}
-            className="max-w-48"
+      <div className="grid w-full grid-cols-[minmax(0,1fr)_15rem] gap-5">
+        <div className="flex min-w-0 flex-col gap-3">
+          <div
+            className="h-36 rounded-xl ring-1 ring-tint/15 transition-[background] duration-150"
+            style={{ background: gradientOf(g).css }}
           />
-          <span className="num w-10 text-right text-sm text-dim">{g.gradientAngle}°</span>
+          <div className="flex items-center gap-2">
+            {stopButton("from", "From", g.gradientFrom)}
+            <IconButton label="Swap colors" onClick={() => set(g.gradientTo, g.gradientFrom, g.gradientAngle)}>
+              <ArrowLeftRight />
+            </IconButton>
+            {stopButton("to", "To", g.gradientTo)}
+            <div className="ml-auto flex items-center gap-3">
+              <span className="text-sm text-dim">Angle</span>
+              <AngleDial value={g.gradientAngle} onChange={(a) => set(g.gradientFrom, g.gradientTo, a)} size={44} />
+              <span className="num w-9 text-sm">{g.gradientAngle}°</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Gradient presets">
+            {GRADIENTS.map((p) => {
+              const chosen = p.from === g.gradientFrom && p.to === g.gradientTo && p.angle === g.gradientAngle;
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen}
+                  aria-label={p.label}
+                  title={p.label}
+                  onClick={() => set(p.from, p.to, p.angle)}
+                  className={cn(
+                    "h-7 w-11 rounded-md ring-1 transition-shadow",
+                    chosen ? "ring-2 ring-accent-fg" : "ring-tint/20 hover:ring-tint/40",
+                  )}
+                  style={{ background: `linear-gradient(${p.angle}deg, ${p.from}, ${p.to})` }}
+                />
+              );
+            })}
+          </div>
         </div>
+        <ColorPicker
+          value={current}
+          onChange={(hex) =>
+            stop === "from" ? set(hex, g.gradientTo, g.gradientAngle) : set(g.gradientFrom, hex, g.gradientAngle)
+          }
+        />
       </div>
     </Row>
-  );
-}
-
-function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <label className="flex items-center gap-2 text-sm text-dim">
-      {label}
-      <input
-        type="color"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-10 cursor-pointer rounded-md border border-line bg-raised p-0.5"
-      />
-    </label>
   );
 }
 
