@@ -1,7 +1,12 @@
 use super::card::{Canvas, Pixels};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use parking_lot::Mutex;
 use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorInfo, GetWindowLongPtrW, LoadCursorW, SetWindowLongPtrW, CURSORINFO, CURSOR_SHOWING, GWL_EXSTYLE,
+    IDC_ARROW, MA_NOACTIVATE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO, MONITORINFOEXW,
     MONITOR_DEFAULTTOPRIMARY,
@@ -22,7 +27,27 @@ unsafe extern "system" fn proc(
     w: windows::Win32::Foundation::WPARAM,
     l: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    DefWindowProcW(h, m, w, l)
+    match m {
+        // Clicking a button must never take focus away from the game.
+        WM_MOUSEACTIVATE => windows::Win32::Foundation::LRESULT(MA_NOACTIVATE as isize),
+        // Acts on press, not release, so a button answers at once.
+        WM_LBUTTONDOWN => {
+            let x = (l.0 & 0xffff) as i16 as i32;
+            let y = ((l.0 >> 16) & 0xffff) as i16 as i32;
+            *CLICK.lock() = Some(POINT { x, y });
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+static CLICK: Mutex<Option<POINT>> = Mutex::new(None);
+
+/// The cursor position, or nothing while a game has the cursor hidden.
+pub fn cursor() -> Option<POINT> {
+    let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut info) }.ok()?;
+    (info.flags.0 & CURSOR_SHOWING.0 != 0).then_some(info.ptScreenPos)
 }
 
 pub struct Monitor {
@@ -53,6 +78,7 @@ pub struct Screen {
     shown: bool,
     canvas: Option<Canvas>,
     raised: Option<Instant>,
+    interactive: bool,
 }
 
 impl Screen {
@@ -62,6 +88,7 @@ impl Screen {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
                 lpszClassName: w!("HindsightNowPlaying"),
                 ..Default::default()
             });
@@ -79,8 +106,27 @@ impl Screen {
                 Some(instance.into()),
                 None,
             )?;
-            Ok(Self { hwnd, shown: false, canvas: None, raised: None })
+            Ok(Self { hwnd, shown: false, canvas: None, raised: None, interactive: false })
         }
+    }
+
+    /// Lets clicks land on the overlay instead of passing through to what is below.
+    pub fn set_interactive(&mut self, on: bool) {
+        if self.interactive == on {
+            return;
+        }
+        self.interactive = on;
+        *CLICK.lock() = None;
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { style & !through } else { style | through });
+        }
+    }
+
+    /// The last click, in the overlay's own pixels.
+    pub fn take_click(&self) -> Option<POINT> {
+        CLICK.lock().take()
     }
 
     pub fn pump(&self) {
@@ -134,6 +180,7 @@ impl Screen {
     }
 
     pub fn hide(&mut self) {
+        self.set_interactive(false);
         if self.shown {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);

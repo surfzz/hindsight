@@ -1,5 +1,7 @@
 mod card;
+mod island;
 mod media;
+mod poll;
 mod screen;
 mod spectrum;
 
@@ -15,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 
 type Config = hindsight_store::settings::NowPlaying;
 
@@ -74,12 +76,21 @@ fn opts(cfg: &Config, art: Option<&Art>) -> Opts {
         "custom" => hex(&cfg.custom_color).unwrap_or(accent),
         _ => art.map(|a| a.color).unwrap_or(accent),
     };
-    Opts {
-        style: Style::parse(&cfg.style),
-        art: cfg.art,
-        progress: cfg.progress,
-        tint,
+    Opts::new(Style::parse(&cfg.style), cfg.art, cfg.progress, tint)
+}
+
+/// Which way the on-screen island grows from its closed spot: sideways share and upward or not.
+fn island_side(cfg: &Config) -> (f32, bool) {
+    if let Some((fx, fy, _)) = custom(cfg, Style::Pill) {
+        return (fx, fy > 0.5);
     }
+    let (vertical, horizontal) = position(cfg, Style::Pill);
+    let align = match horizontal {
+        "left" => 0.0,
+        "right" => 1.0,
+        _ => 0.5,
+    };
+    (align, vertical == "bottom")
 }
 
 fn position(cfg: &Config, style: Style) -> (&'static str, &'static str) {
@@ -154,7 +165,7 @@ fn screen_point(cfg: &Config, style: Style, m: &screen::Monitor, p: &Pixels, eas
         _ => r.left + (r.right - r.left - w) / 2,
     };
     let notch = style == Style::Notch;
-    let slide = ((1.0 - ease) * h as f32 * if notch { 1.0 } else { 0.6 }) as i32;
+    let slide = ((1.0 - ease) * h as f32 * if notch { 1.0 } else { 0.6 }).round() as i32;
     let y = if vertical == "bottom" {
         r.bottom - h - margin + slide
     } else if notch {
@@ -163,11 +174,6 @@ fn screen_point(cfg: &Config, style: Style, m: &screen::Monitor, p: &Pixels, eas
         r.top + margin - slide
     };
     POINT { x, y }
-}
-
-fn ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
 }
 
 pub fn current() -> Option<SongView> {
@@ -211,22 +217,37 @@ struct Shown {
     placed: Option<(i32, i32, u8)>,
 }
 
-fn pace(last_frame: &mut Instant, synced: bool, animating: bool) {
+/// How many times a second the screen is redrawn, from the desktop compositor.
+fn refresh_rate() -> f32 {
+    let mut info = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let rate = match unsafe { DwmGetCompositionTimingInfo(windows::Win32::Foundation::HWND::default(), &mut info) } {
+        Ok(()) if info.rateRefresh.uiDenominator > 0 => info.rateRefresh.uiNumerator as f32 / info.rateRefresh.uiDenominator as f32,
+        _ => 60.0,
+    };
+    if rate.is_finite() { rate.clamp(30.0, 500.0) } else { 60.0 }
+}
+
+/// Waits for the next frame. While something moves, that is every screen refresh (up to 240 a
+/// second), in step with the display; with only the equalizer going, about 60 a second.
+fn pace(last_frame: &mut Instant, synced: bool, animating: bool, smooth: bool, watching: bool, hz: f32) {
+    let period = 1.0 / hz.max(1.0);
     if !animating {
-        std::thread::sleep(Duration::from_millis(50));
-    } else if synced {
+        // While the island can be hovered, look at the cursor often so it answers at once.
+        std::thread::sleep(Duration::from_millis(if watching { 8 } else { 50 }));
+    } else {
+        let target = if smooth { period.max(1.0 / 240.0) } else { 1.0 / 60.0 };
+        let enough = Duration::from_secs_f32((target - period / 2.0).max(0.0));
         let mut flushed = 0;
-        while last_frame.elapsed() < Duration::from_micros(11_000) && flushed < 4 {
-            if unsafe { DwmFlush() }.is_err() {
-                let left = Duration::from_micros(16_667).saturating_sub(last_frame.elapsed());
-                std::thread::sleep(left);
+        loop {
+            if !synced || unsafe { DwmFlush() }.is_err() {
+                std::thread::sleep(Duration::from_secs_f32(target).saturating_sub(last_frame.elapsed()));
                 break;
             }
             flushed += 1;
+            if last_frame.elapsed() >= enough || flushed >= 8 {
+                break;
+            }
         }
-    } else {
-        let left = Duration::from_micros(16_667).saturating_sub(last_frame.elapsed());
-        std::thread::sleep(left);
     }
     *last_frame = Instant::now();
 }
@@ -240,14 +261,18 @@ pub fn start(app: &AppHandle) {
 }
 
 fn run(app: &AppHandle) {
-    let mut reader = media::Reader::new();
+    let mut poller = poll::Poller::start();
     let mut screen: Option<screen::Screen> = None;
-    let mut polled: Option<Instant> = None;
-    let mut song_key: Option<(String, String, String)> = None;
     let mut announced: Option<(String, String, String)> = None;
     let mut shown_at = Instant::now() - Duration::from_secs(3600);
     let mut paused_at: Option<Instant> = None;
-    let mut level = 0.0f32;
+    // How far the overlay has slid in: 0 hidden, 1 shown.
+    let mut show = island::Tween::default();
+    let mut hz = refresh_rate();
+    let mut hz_at = Instant::now();
+    // Each island button's hover light and press flash, easing in and out.
+    let mut lit = [island::Tween::default(); 3];
+    let mut flashes = [island::Tween::default(); 3];
     let mut beat = 0.0f32;
     let mut last = Instant::now();
     let mut on_screen: Option<Shown> = None;
@@ -258,11 +283,23 @@ fn run(app: &AppHandle) {
     let mut capture: (Option<Instant>, Option<(u32, Option<String>)>) = (None, None);
     let mut in_clip: Option<(String, Arc<OverlayImage>)> = None;
     let mut clip_set = false;
+    let mut motion = island::Motion::default();
+    // Where the on-screen island window is, how it is laid out and its scale, for hover and clicks.
+    let mut area: Option<(POINT, island::Frame, f32)> = None;
+    // Paused from the island: keep it up so it can be resumed.
+    let mut held = false;
+    let mut pressed: Option<(island::Action, Instant)> = None;
+    // What a press on play/pause leads to, shown until the player agrees.
+    let mut expect: Option<(bool, Instant)> = None;
+    let mut hovered_at: Option<Instant> = None;
     loop {
         let now = Instant::now();
         let dt = (now - last).as_secs_f32().min(0.25);
         last = now;
+        // Motion never skips ahead by more than a frame, so it starts gently even after a long wait.
+        let step = dt.min(0.02);
         let cfg = CONFIG.lock().clone().unwrap_or_default();
+        poller.want(cfg.enabled, cfg.browsers);
         if !cfg.enabled {
             if let Some(s) = screen.as_mut() {
                 s.hide();
@@ -272,57 +309,110 @@ fn run(app: &AppHandle) {
                 set_clip(app, None);
                 clip_set = false;
             }
-            level = 0.0;
+            show.set(false);
             spectrum.stop();
             *NOW.lock() = None;
-            song_key = None;
             announced = None;
+            motion.reset();
+            area = None;
+            held = false;
+            expect = None;
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
-        if polled.is_none_or(|t| t.elapsed() >= Duration::from_millis(1000)) {
-            polled = Some(now);
-            match reader.current(cfg.browsers) {
-                Some((song, session)) => {
+        let just_pressed = pressed.is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(1500));
+        if let Some(result) = poller.take() {
+            match result {
+                Some(poll::Found { mut song, art }) => {
+                    if let Some((want, at)) = expect {
+                        if song.playing == want || at.elapsed() > Duration::from_secs(2) {
+                            expect = None;
+                        } else {
+                            song.playing = want;
+                        }
+                    }
                     let key = song.key();
-                    let changed = song_key.as_ref() != Some(&key);
-                    let art = if changed {
-                        media::art(&session)
-                    } else {
-                        NOW.lock().as_ref().and_then(|(_, a)| a.clone())
-                    };
                     if song.playing && announced.as_ref() != Some(&key) {
-                        announced = Some(key.clone());
+                        announced = Some(key);
                         shown_at = now;
                     }
-                    if changed {
-                        song_key = Some(key);
-                    }
                     paused_at = if song.playing { None } else { paused_at.or(Some(now)) };
+                    if song.playing && !just_pressed {
+                        held = false;
+                    }
                     *NOW.lock() = Some((song, art));
                 }
+                // Players report nothing for a moment while skipping.
+                None if just_pressed => {}
                 None => {
-                    song_key = None;
+                    held = false;
                     announced = None;
                     *NOW.lock() = None;
                 }
             }
         }
-        let current = NOW.lock().clone();
+        let island_on = cfg.on_screen && Style::parse(&cfg.style) == Style::Pill;
+        let cursor = if island_on && show.value() > 0.0 { screen::cursor() } else { None };
+        // The cursor in the island's own units, measured against the shape as it is drawn now.
+        let local = cursor
+            .zip(area)
+            .map(|(p, (at, frame, scale))| ((p.x - at.x) as f32 / scale, (p.y - at.y) as f32 / scale, frame));
+        let inside = local.is_some_and(|(x, y, f)| f.shape(motion.morph).contains(x, y));
+        if island_on {
+            motion.step(inside, now, step);
+        } else {
+            motion.reset();
+        }
+        if motion.open {
+            hovered_at = Some(now);
+        }
+        let hover = local.filter(|_| inside).and_then(|(x, y, f)| f.hit(x, y, motion.morph));
+        let mut current = NOW.lock().clone();
+        if let Some(s) = screen.as_mut() {
+            s.set_interactive(inside);
+            let action = s
+                .take_click()
+                .zip(area)
+                .and_then(|(p, (_, f, scale))| f.hit(p.x as f32 / scale, p.y as f32 / scale, motion.morph));
+            if let Some(action) = action.filter(|_| current.is_some()) {
+                poller.control(action);
+                pressed = Some((action, now));
+                if action == island::Action::Toggle {
+                    if let Some((song, _)) = current.as_mut() {
+                        song.playing = !song.playing;
+                        held = !song.playing;
+                        expect = Some((song.playing, now));
+                        paused_at = if song.playing { None } else { Some(now) };
+                        *NOW.lock() = current.clone();
+                    }
+                }
+            }
+        }
+        let flash = pressed.filter(|(_, t)| now.duration_since(*t) < Duration::from_millis(90)).map(|(a, _)| a);
+        let mut glow = [0.0f32; 3];
+        for (i, action) in island::ACTIONS.into_iter().enumerate() {
+            lit[i].step(hover == Some(action) && motion.open, step, 0.10, 0.20);
+            flashes[i].step(flash == Some(action), step, 0.05, 0.28);
+            glow[i] = 0.12 * lit[i].value() + 0.14 * flashes[i].value();
+        }
+        let glowing = lit.iter().chain(flashes.iter()).any(|t| t.moving());
+        // Stays a moment after the cursor leaves.
+        let in_use = hovered_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
         let visible = match &current {
             None => false,
             Some((song, _)) => {
-                if cfg.show == "always" {
-                    song.playing || paused_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                if in_use {
+                    true
+                } else if cfg.show == "always" {
+                    song.playing || held || paused_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
                 } else {
                     now.duration_since(shown_at) < Duration::from_secs(cfg.seconds.clamp(2, 60) as u64)
                 }
             }
         };
-        let step = dt / 0.38;
-        level = if visible { (level + step).min(1.0) } else { (level - step).max(0.0) };
-        let e = ease(level);
-        let Some((song, art)) = current.filter(|_| level > 0.0) else {
+        show.step(visible, step, 0.38, 0.30);
+        let e = show.value();
+        let Some((song, art)) = current.filter(|_| e > 0.0) else {
             if let Some(s) = screen.as_mut() {
                 s.hide();
                 s.pump();
@@ -332,6 +422,8 @@ fn run(app: &AppHandle) {
                 clip_set = false;
             }
             on_screen = None;
+            motion.reset();
+            area = None;
             spectrum.stop();
             std::thread::sleep(Duration::from_millis(if visible { 33 } else { 200 }));
             continue;
@@ -347,7 +439,7 @@ fn run(app: &AppHandle) {
             card::bars(0.0, false)
         };
         let base = format!(
-            "{:?}|{}|{}|{}|{}|{}|{:?}|{}",
+            "{:?}|{}|{}|{}|{}|{}|{:?}|{}|{}",
             song.key(),
             song.playing,
             song.position as u64,
@@ -355,9 +447,15 @@ fn run(app: &AppHandle) {
             cfg.art,
             cfg.progress,
             o.tint.map(|v| (v * 255.0) as u8),
-            cfg.size
+            cfg.size,
+            cfg.color
         );
-        let animating = song.playing || (level > 0.0 && level < 1.0);
+        let smooth = show.moving() || motion.moving() || glowing;
+        let animating = song.playing || smooth;
+        if hz_at.elapsed() >= Duration::from_secs(2) {
+            hz = refresh_rate();
+            hz_at = now;
+        }
         let mut synced = false;
         let mut shown_on: Option<String> = None;
         if cfg.on_screen {
@@ -366,7 +464,17 @@ fn run(app: &AppHandle) {
             }
             let m = screen::monitor();
             let scale = m.scale * factor(&cfg.size);
-            let key = format!("{base}|{scale}");
+            let mut o = Opts { morph: motion.morph, glow, ..opts(&cfg, art.as_ref()) };
+            // The closed pill's spot on screen; the island window is placed around it and never moves.
+            let mut closed_at = None;
+            if o.style == Style::Pill {
+                let small = ((island::SMALL.0 * scale).ceil() as u32, (island::SMALL.1 * scale).ceil() as u32);
+                let pill = Pixels { data: Vec::new(), width: small.0, height: small.1 };
+                closed_at = Some(screen_point(&cfg, o.style, &m, &pill, e));
+                let (align, up) = island_side(&cfg);
+                o.frame = island::Frame { screen: true, progress: cfg.progress, align, up };
+            }
+            let key = format!("{base}|{scale}|{}|{:?}|{:?}", o.morph, o.frame, o.glow.map(|g| (g * 1000.0).round() as i32));
             if song.playing || on_screen.as_ref().is_none_or(|s| s.key != key) {
                 if screen_paint.is_none() {
                     screen_paint = Renderer::new();
@@ -377,7 +485,14 @@ fn run(app: &AppHandle) {
             }
             if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_mut()) {
                 shown_on = Some(m.device.clone());
-                let at = screen_point(&cfg, o.style, &m, &shown.pixels, e);
+                let at = match closed_at {
+                    Some(c) => {
+                        let pill = o.frame.closed();
+                        POINT { x: c.x - (pill.l * scale).round() as i32, y: c.y - (pill.t * scale).round() as i32 }
+                    }
+                    None => screen_point(&cfg, o.style, &m, &shown.pixels, e),
+                };
+                area = closed_at.map(|_| (at, o.frame, scale));
                 let placed = Some((at.x, at.y, (e.clamp(0.0, 1.0) * 255.0).round() as u8));
                 if shown.placed != placed && s.show(&shown.pixels, at, e).is_ok() {
                     shown.placed = placed;
@@ -387,6 +502,7 @@ fn run(app: &AppHandle) {
         } else if let Some(s) = screen.as_mut() {
             s.hide();
             on_screen = None;
+            area = None;
         }
         if let Some(s) = screen.as_ref() {
             s.pump();
@@ -427,7 +543,7 @@ fn run(app: &AppHandle) {
             set_clip(app, None);
             clip_set = false;
         }
-        pace(&mut last_frame, synced, animating);
+        pace(&mut last_frame, synced, animating, smooth, island_on && e > 0.0, hz);
     }
 }
 

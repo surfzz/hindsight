@@ -1,3 +1,4 @@
+use super::island::Action;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
@@ -82,11 +83,21 @@ fn ticks_now() -> i64 {
 pub struct Reader {
     manager: Option<Manager>,
     tried: Option<Instant>,
+    last: Option<String>,
+}
+
+/// Sends a button press to the player without waiting for its answer.
+pub fn control(session: &Session, action: Action) {
+    let _ = match action {
+        Action::Previous => session.TrySkipPreviousAsync(),
+        Action::Toggle => session.TryTogglePlayPauseAsync(),
+        Action::Next => session.TrySkipNextAsync(),
+    };
 }
 
 impl Reader {
     pub fn new() -> Self {
-        Self { manager: None, tried: None }
+        Self { manager: None, tried: None, last: None }
     }
 
     fn manager(&mut self) -> Option<Manager> {
@@ -113,7 +124,8 @@ impl Reader {
             if playing {
                 return Some(s);
             }
-            if fallback.is_none() {
+            // With everything paused, stay on the player that was showing.
+            if fallback.is_none() || self.last.as_deref() == Some(id.to_string().as_str()) {
                 fallback = Some(s);
             }
         }
@@ -124,6 +136,7 @@ impl Reader {
         let session = self.pick(browsers)?;
         let source = session.SourceAppUserModelId().ok()?.to_string();
         let app = label(&source);
+        self.last = Some(source.clone());
         let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let title = props.Title().map(|t| t.to_string()).unwrap_or_default();
         if title.trim().is_empty() {

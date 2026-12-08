@@ -11,7 +11,7 @@ import { Group, Row, Toggle, useSettings } from "./parts";
 const STYLES: { value: NowPlaying["style"]; label: string }[] = [
   { value: "notch", label: "Notch" },
   { value: "card", label: "Glass card" },
-  { value: "pill", label: "Pill" },
+  { value: "pill", label: "Island" },
 ];
 
 const POSITIONS: { value: NowPlaying["position"]; label: string }[] = [
@@ -182,7 +182,7 @@ export function NowPlayingTab() {
       </Group>
 
       <Group title="Look">
-        <Row label="Style" stacked>
+        <Row label="Style" stacked hint={n.style === "pill" ? "Hover over it on your screen to pause or skip." : undefined}>
           <div className="grid w-full grid-cols-3 gap-2.5" role="radiogroup" aria-label="Overlay style">
             {STYLES.map((st) => (
               <StyleTile key={st.value} config={n} value={st.value} label={st.label} chosen={n.style === st.value} onPick={() => set({ style: st.value })} />
@@ -233,9 +233,8 @@ export function NowPlayingTab() {
         <Toggle label="Cover art" checked={n.art} onChange={(v) => set({ art: v })} />
         <Toggle
           label="Progress bar"
-          hint={n.style === "pill" ? "The pill has no room for one." : undefined}
+          hint={n.style === "pill" ? "Shown when the island is open." : undefined}
           checked={n.progress}
-          disabled={n.style === "pill"}
           onChange={(v) => set({ progress: v })}
         />
       </Group>
