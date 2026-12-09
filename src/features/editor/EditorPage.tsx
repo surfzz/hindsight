@@ -11,7 +11,7 @@ import { attempt, useApp } from "@/app/store";
 import { Button, IconButton } from "@/components/ui/button";
 import { prompt } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/form";
-import { EmptyState, Spinner } from "@/components/ui/misc";
+import { EmptyState } from "@/components/ui/misc";
 import { ExportDialog } from "@/features/export/ExportDialog";
 import { clamp } from "@/lib/format";
 import { isTyping, useProjects } from "@/lib/hooks";
@@ -21,7 +21,7 @@ import { DragGhost, MediaPanel } from "./panels/MediaPanel";
 import { Inspector } from "./panels/Inspector";
 import type { PreviewEngine } from "./preview/engine";
 import { Preview, stepFrame, toggleFullscreen } from "./preview/Preview";
-import { ProjectCard } from "./ProjectCard";
+import { ProjectCard, ProjectCardSkeleton } from "./ProjectCard";
 import { Timeline } from "./timeline/Timeline";
 
 export function EditorPage() {
@@ -43,8 +43,10 @@ function ProjectList() {
           </Button>
         </div>
         {isPending ? (
-          <div className="grid h-40 place-items-center">
-            <Spinner />
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3">
+            {Array.from({ length: 3 }, (_, i) => (
+              <ProjectCardSkeleton key={i} />
+            ))}
           </div>
         ) : data && data.length > 0 ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3">

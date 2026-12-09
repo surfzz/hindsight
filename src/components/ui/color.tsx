@@ -59,10 +59,12 @@ export function ColorPicker({
   value,
   onChange,
   className,
+  compact,
 }: {
   value: string;
   onChange: (hex: string) => void;
   className?: string;
+  compact?: boolean;
 }) {
   const [hsv, setHsv] = useState(() => hexToHsv(value));
   const [text, setText] = useState(value);
@@ -96,7 +98,7 @@ export function ColorPicker({
         aria-label="Saturation and brightness"
         aria-valuetext={value}
         tabIndex={0}
-        className="relative h-36 w-full cursor-crosshair touch-none overflow-hidden rounded-lg ring-1 ring-tint/15 select-none"
+        className={cn(compact ? "h-26" : "h-36", "relative w-full cursor-crosshair touch-none overflow-hidden rounded-lg ring-1 ring-tint/15 select-none")}
         style={{
           background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${pure})`,
         }}

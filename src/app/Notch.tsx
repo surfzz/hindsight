@@ -61,7 +61,7 @@ function Item({ route, label, icon: Icon }: (typeof items)[number]) {
       aria-label={label}
       className={cn(
         "relative flex h-8 items-center rounded-full px-2.75 text-sm font-medium transition-colors duration-200",
-        active ? "text-accent-ink" : "text-dim hover:text-ink",
+        active ? "text-accent-ink" : "text-chrome-dim hover:bg-tint/9 hover:text-ink",
       )}
     >
       <span
@@ -129,7 +129,7 @@ function Actions() {
       ) : (
         <Round
           label="Start recording"
-          className="text-rec hover:text-rec"
+          className="text-chrome-rec hover:text-chrome-rec"
           onClick={() => void attempt("Could not start recording", api.startRecording)}
         >
           <CircleDot />
@@ -157,7 +157,7 @@ function Round({
       label={label}
       side="bottom"
       disabled={disabled}
-      className={cn("rounded-full hover:bg-tint/9", className)}
+      className={cn("rounded-full text-chrome-dim hover:bg-tint/9", className)}
       onClick={onClick}
     >
       {children}

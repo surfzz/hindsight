@@ -19,10 +19,10 @@ import { attempt, useApp } from "@/app/store";
 import { describe, useRecordingClock } from "@/app/status";
 import { Button, IconButton } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/form";
-import { EmptyState, Kbd, Meter, SectionTitle } from "@/components/ui/misc";
+import { EmptyState, Kbd, Meter, SectionTitle, Skeleton } from "@/components/ui/misc";
 import { useEditor } from "@/features/editor/model/store";
-import { ClipCard } from "@/features/library/ClipCard";
-import { ProjectCard } from "@/features/editor/ProjectCard";
+import { ClipCard, ClipCardSkeleton } from "@/features/library/ClipCard";
+import { ProjectCard, ProjectCardSkeleton } from "@/features/editor/ProjectCard";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bitrate, bytes, duration, plural, resolutionLabel } from "@/lib/format";
@@ -36,7 +36,7 @@ export function HomePage() {
   const openViewer = useApp((s) => s.openViewer);
   const { data: clips } = useClips({ kinds: ["clip", "import"], sort: "newest", limit: 12 });
   const { data: edited } = useClips({ kinds: ["export"], sort: "newest", limit: 4 });
-  const { data: projects } = useProjects(4);
+  const { data: projects } = useProjects(3);
   const [ref, size] = useSize<HTMLDivElement>();
   const columns = Math.max(2, Math.floor((size.width + 14) / 236));
   const shown = (clips ?? []).slice(0, columns * 2);
@@ -58,13 +58,22 @@ export function HomePage() {
               Recent clips
             </SectionTitle>
             <div ref={ref}>
-              {clips && clips.length === 0 ? (
+              {clips === undefined ? (
+                <div
+                  className="grid gap-3.5"
+                  style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: columns * 2 }, (_, i) => (
+                    <ClipCardSkeleton key={i} />
+                  ))}
+                </div>
+              ) : clips.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-line-strong">
                   <FirstRun />
                 </div>
               ) : (
                 <div
-                  className="grid gap-3.5"
+                  className="grid animate-fade gap-3.5"
                   style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
                 >
                   {shown.map((c) => (
@@ -109,7 +118,7 @@ export function HomePage() {
             )}
           </div>
 
-          <div className="flex min-w-0 flex-col gap-6">
+          <div className="flex min-w-0 flex-col gap-5">
             <section>
               <SectionTitle
                 action={
@@ -129,8 +138,13 @@ export function HomePage() {
               >
                 Editor
               </SectionTitle>
-              {projects && projects.length > 0 ? (
+              {projects === undefined ? (
                 <div className="flex flex-col gap-2">
+                  <ProjectCardSkeleton />
+                  <ProjectCardSkeleton />
+                </div>
+              ) : projects.length > 0 ? (
+                <div className="flex animate-fade flex-col gap-2">
                   {projects.map((p) => (
                     <ProjectCard key={p.id} project={p} />
                   ))}
@@ -139,7 +153,7 @@ export function HomePage() {
                 <button
                   type="button"
                   onClick={() => go("editor")}
-                  className="flex w-full items-center gap-3 rounded-lg border border-line bg-card p-3 text-left transition-colors hover:border-line-strong hover:bg-raised"
+                  className="glass flex w-full animate-fade items-center gap-3 rounded-lg border border-line bg-card p-3 text-left transition-colors hover:border-line-strong hover:bg-raised"
                 >
                   <span className="grid size-9 place-items-center rounded-md bg-accent-soft text-accent-fg">
                     <Clapperboard className="size-4.5" />
@@ -195,7 +209,7 @@ function Hero() {
   return (
     <section
       className={cn(
-        "rounded-xl border bg-card p-5 transition-colors duration-200",
+        "glass rounded-xl border bg-card p-5 transition-colors duration-200",
         recording ? "border-rec/45" : "border-line",
       )}
     >
@@ -316,7 +330,7 @@ function StartupHint() {
       s.general.launchOnStartup = on;
     });
   return (
-    <section className="mt-3 flex items-center gap-3 rounded-xl border border-line bg-card py-2.5 pr-2.5 pl-4">
+    <section className="glass mt-3 flex items-center gap-3 rounded-xl border border-line bg-card py-2.5 pr-2.5 pl-4">
       <Power className="size-4 shrink-0 text-accent-fg" />
       <p className="min-w-0 flex-1 text-sm">
         Start Hindsight with Windows, so it is always ready?{" "}
@@ -402,22 +416,41 @@ function FirstRun() {
 function StorageCard() {
   const { data } = useStorage();
   const go = useApp((s) => s.go);
-  if (!data) return null;
+  const title = (
+    <SectionTitle
+      action={
+        <Button variant="ghost" size="sm" onClick={() => go("settings", "storage")}>
+          Manage
+        </Button>
+      }
+    >
+      Storage
+    </SectionTitle>
+  );
+  if (!data) {
+    return (
+      <section aria-hidden="true">
+        {title}
+        <div className="flex h-[137px] flex-col gap-3 rounded-xl border border-line bg-card p-3.5">
+          <Skeleton className="h-4.5 w-1/3" />
+          <Skeleton className="h-1.5 w-full rounded-full" />
+          <div className="mt-1 grid grid-cols-3 gap-3">
+            <Skeleton className="h-6" />
+            <Skeleton className="h-6" />
+            <Skeleton className="h-6" />
+          </div>
+          <Skeleton className="mt-auto h-2.5 w-1/2" />
+        </div>
+      </section>
+    );
+  }
   const used = data.library.totalBytes;
   const limit = data.limitBytes || data.diskFree + used;
   const share = used / Math.max(1, limit);
   return (
     <section>
-      <SectionTitle
-        action={
-          <Button variant="ghost" size="sm" onClick={() => go("settings", "storage")}>
-            Manage
-          </Button>
-        }
-      >
-        Storage
-      </SectionTitle>
-      <div className="rounded-lg border border-line bg-card p-3.5">
+      {title}
+      <div className="glass animate-fade rounded-xl border border-line bg-card p-3.5">
         <div className="flex items-baseline justify-between">
           <span className="num text-lg font-medium">{bytes(used)}</span>
           <span className="text-xs text-dim">
@@ -501,23 +534,27 @@ function ConfigCard() {
       >
         Recording setup
       </SectionTitle>
-      <div className="rounded-lg border border-line bg-card px-3.5 py-1">
-        <Line icon={<SlidersHorizontal />} k="Mode" v={preset[0].toUpperCase() + preset.slice(1)} />
-        <Line icon={<Monitor />} k="Source" v={info.source} />
-        <Line icon={<Film />} k="Video" v={info.video} />
-        <Line icon={<HardDrive />} k="Encoder" v={`${info.encoder}, ${info.bitrate}`} />
-        <Line icon={<Keyboard />} k="Audio" v={info.audio} />
-      </div>
+      <dl className="glass grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-line bg-card p-3.5">
+        <Fact icon={<SlidersHorizontal />} k="Mode" v={preset[0].toUpperCase() + preset.slice(1)} />
+        <Fact icon={<Monitor />} k="Source" v={info.source} />
+        <Fact icon={<Film />} k="Video" v={info.video} />
+        <Fact icon={<Keyboard />} k="Audio" v={info.audio} />
+        <Fact icon={<HardDrive />} k="Encoder" v={`${info.encoder}, ${info.bitrate}`} wide />
+      </dl>
     </section>
   );
 }
 
-function Line({ icon, k, v }: { icon: ReactNode; k: string; v: string }) {
+function Fact({ icon, k, v, wide }: { icon: ReactNode; k: string; v: string; wide?: boolean }) {
   return (
-    <div className="flex items-start gap-2.5 border-b border-line py-2 text-sm last:border-0 [&_svg]:mt-0.5 [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-faint">
-      {icon}
-      <span className="w-15 shrink-0 text-dim">{k}</span>
-      <span className="min-w-0 flex-1 text-right">{v}</span>
+    <div className={cn("min-w-0", wide && "col-span-2")}>
+      <dt className="flex items-center gap-1.5 text-xs text-faint [&_svg]:size-3.5 [&_svg]:shrink-0">
+        {icon}
+        {k}
+      </dt>
+      <dd className="mt-0.5 truncate text-sm" title={v}>
+        {v}
+      </dd>
     </div>
   );
 }

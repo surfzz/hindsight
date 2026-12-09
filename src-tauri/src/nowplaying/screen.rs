@@ -5,8 +5,9 @@ use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorInfo, GetWindowLongPtrW, LoadCursorW, SetWindowLongPtrW, CURSORINFO, CURSOR_SHOWING, GWL_EXSTYLE,
-    IDC_ARROW, MA_NOACTIVATE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    IDC_ARROW, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO, MONITORINFOEXW,
     MONITOR_DEFAULTTOPRIMARY,
@@ -30,18 +31,56 @@ unsafe extern "system" fn proc(
     match m {
         // Clicking a button must never take focus away from the game.
         WM_MOUSEACTIVATE => windows::Win32::Foundation::LRESULT(MA_NOACTIVATE as isize),
-        // Acts on press, not release, so a button answers at once.
+        // Buttons act on press, so they answer at once. The window keeps the mouse until release,
+        // so dragging along the progress bar keeps working when the pointer strays off the island.
         WM_LBUTTONDOWN => {
-            let x = (l.0 & 0xffff) as i16 as i32;
-            let y = ((l.0 >> 16) & 0xffff) as i16 as i32;
-            *CLICK.lock() = Some(POINT { x, y });
+            let _ = SetCapture(h);
+            let mut m = MOUSE.lock();
+            m.down = true;
+            m.events.push(Mouse::Down(point(l)));
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let mut m = MOUSE.lock();
+            let was = std::mem::replace(&mut m.down, false);
+            if was {
+                m.events.push(Mouse::Up(point(l)));
+            }
+            drop(m);
+            let _ = ReleaseCapture();
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        // Something else took the mouse mid-press, such as a game or a window switch: let it go.
+        WM_CAPTURECHANGED => {
+            let mut m = MOUSE.lock();
+            if std::mem::replace(&mut m.down, false) {
+                m.events.push(Mouse::Lost);
+            }
             windows::Win32::Foundation::LRESULT(0)
         }
         _ => DefWindowProcW(h, m, w, l),
     }
 }
 
-static CLICK: Mutex<Option<POINT>> = Mutex::new(None);
+fn point(l: windows::Win32::Foundation::LPARAM) -> POINT {
+    POINT { x: (l.0 & 0xffff) as i16 as i32, y: ((l.0 >> 16) & 0xffff) as i16 as i32 }
+}
+
+/// A press or release on the overlay, in its own pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mouse {
+    Down(POINT),
+    Up(POINT),
+    /// The press ended without a release on the overlay.
+    Lost,
+}
+
+struct Presses {
+    down: bool,
+    events: Vec<Mouse>,
+}
+
+static MOUSE: Mutex<Presses> = Mutex::new(Presses { down: false, events: Vec::new() });
 
 /// The cursor position, or nothing while a game has the cursor hidden.
 pub fn cursor() -> Option<POINT> {
@@ -116,7 +155,10 @@ impl Screen {
             return;
         }
         self.interactive = on;
-        *CLICK.lock() = None;
+        if !on {
+            // A release still on its way is kept, so a drag always ends.
+            MOUSE.lock().events.retain(|e| !matches!(e, Mouse::Down(_)));
+        }
         unsafe {
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let through = WS_EX_TRANSPARENT.0 as isize;
@@ -124,9 +166,9 @@ impl Screen {
         }
     }
 
-    /// The last click, in the overlay's own pixels.
-    pub fn take_click(&self) -> Option<POINT> {
-        CLICK.lock().take()
+    /// Presses and releases since the last look, oldest first.
+    pub fn take_mouse(&self) -> Vec<Mouse> {
+        std::mem::take(&mut MOUSE.lock().events)
     }
 
     pub fn pump(&self) {

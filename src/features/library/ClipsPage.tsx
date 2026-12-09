@@ -19,7 +19,7 @@ import { Button, IconButton } from "@/components/ui/button";
 import { confirm, prompt } from "@/components/ui/dialog";
 import { SearchInput, Select } from "@/components/ui/form";
 import { Menu } from "@/components/ui/menu";
-import { EmptyState, Spinner } from "@/components/ui/misc";
+import { EmptyState } from "@/components/ui/misc";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, plural } from "@/lib/format";
@@ -37,6 +37,7 @@ import {
   renameClip,
   setFavorite,
 } from "./actions";
+import { ClipCardSkeleton } from "./ClipCard";
 import { ClipGrid } from "./ClipGrid";
 
 type Scope = "all" | "clips" | "imports" | "exports" | "favorites" | `c${number}`;
@@ -218,8 +219,13 @@ export function ClipsPage() {
 
         <div className="min-h-0 flex-1">
           {isPending ? (
-            <div className="grid h-full place-items-center">
-              <Spinner />
+            <div
+              className="grid gap-3.5 overflow-hidden px-6 pr-[35px] pt-1"
+              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(222px, 1fr))" }}
+            >
+              {Array.from({ length: 12 }, (_, i) => (
+                <ClipCardSkeleton key={i} />
+              ))}
             </div>
           ) : list.length === 0 ? (
             filtered ? (

@@ -15,6 +15,11 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   );
 }
 
+/** A placeholder in the shape of something that is still loading. */
+export function Skeleton({ className }: { className?: string }) {
+  return <div aria-hidden="true" className={cn("skeleton rounded-md", className)} />;
+}
+
 export function Spinner({ className }: { className?: string }) {
   return <LoaderCircle className={cn("size-4 animate-spin text-faint", className)} />;
 }

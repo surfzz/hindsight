@@ -40,7 +40,7 @@ export function Button({
       type={type}
       className={cn(
         "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap",
-        "transition-[background-color,color,filter,opacity] duration-120",
+        "transition-[background-color,color,filter,opacity,scale] duration-120 active:scale-[0.97]",
         "disabled:pointer-events-none disabled:opacity-40",
         variants[variant],
         sizes[size],

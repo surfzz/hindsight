@@ -1,4 +1,5 @@
 use crate::state::AppState;
+use hindsight_store::settings::General;
 use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Release}};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -12,13 +13,47 @@ use windows_core::Interface;
 
 pub const MAIN: &str = "main";
 
-pub fn background(theme: &str) -> Color {
-    match theme {
+/// The colour the window shows before the page paints, so it opens in the theme's colour.
+pub fn background(g: &General) -> Color {
+    match g.theme.as_str() {
         "midnight" => Color(23, 23, 26, 255),
         "slate" => Color(43, 48, 58, 255),
         "white" => Color(255, 255, 255, 255),
         "pink" => Color(255, 201, 221, 255),
+        "gradient" => {
+            let defaults = General::default();
+            let from = hex(&g.gradient_from).or_else(|| hex(&defaults.gradient_from));
+            let to = hex(&g.gradient_to).or_else(|| hex(&defaults.gradient_to));
+            match (from, to) {
+                // The middle of the gradient, like the page's own `--app` colour.
+                (Some(a), Some(b)) => {
+                    let mid = |i: usize| ((u16::from(a[i]) + u16::from(b[i]) + 1) / 2) as u8;
+                    Color(mid(0), mid(1), mid(2), 255)
+                }
+                _ => Color(29, 31, 36, 255),
+            }
+        }
         _ => Color(29, 31, 36, 255),
+    }
+}
+
+fn hex(s: &str) -> Option<[u8; 3]> {
+    let digits = s.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(digits, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+/// The theme the page draws its loading screen in. The page keeps the colours it drew
+/// last time and uses them only while this key still matches, so a theme picked since
+/// never flashes the old one.
+fn theme_key(g: &General) -> String {
+    if g.theme == "gradient" {
+        format!("gradient:{}:{}:{}", g.gradient_from, g.gradient_to, g.gradient_angle)
+    } else {
+        g.theme.clone()
     }
 }
 
@@ -72,7 +107,11 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .center()
         .decorations(false)
         .shadow(true)
-        .background_color(background(&s.general.theme))
+        .background_color(background(&s.general))
+        .initialization_script(&format!(
+            "window.__HS_THEME={};",
+            serde_json::to_string(&theme_key(&s.general)).unwrap_or_else(|_| "\"\"".into())
+        ))
         .additional_browser_args(&args)
         .visible(false)
         .build()
@@ -140,6 +179,10 @@ pub fn open(app: &AppHandle) {
                 if let Some(w) = handle.get_webview_window(MAIN) {
                     set_frugal(&w, !focused);
                 }
+                if *focused {
+                    // Imported videos live outside the watched save folder.
+                    handle.state::<AppState>().library.check_soon();
+                }
             }
             WindowEvent::Destroyed => {
                 std::thread::spawn(|| {
@@ -184,5 +227,43 @@ pub fn reveal(app: &AppHandle) {
         if std::env::var("HINDSIGHT_NO_FOCUS").is_err() {
             activate(&w);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn general(theme: &str, from: &str, to: &str) -> General {
+        General { theme: theme.into(), gradient_from: from.into(), gradient_to: to.into(), ..General::default() }
+    }
+
+    #[test]
+    fn a_gradient_window_opens_in_the_middle_colour() {
+        assert_eq!(background(&general("gradient", "#13281a", "#4fa866")), Color(49, 104, 64, 255));
+    }
+
+    #[test]
+    fn a_broken_gradient_colour_falls_back_to_the_default_one() {
+        let d = General::default();
+        assert_eq!(
+            background(&general("gradient", "green", "#zzzzzz")),
+            background(&general("gradient", &d.gradient_from, &d.gradient_to))
+        );
+    }
+
+    #[test]
+    fn solid_themes_keep_their_colour() {
+        assert_eq!(background(&general("white", "", "")), Color(255, 255, 255, 255));
+        assert_eq!(background(&general("unknown", "", "")), Color(29, 31, 36, 255));
+    }
+
+    #[test]
+    fn the_theme_key_changes_with_the_gradient() {
+        assert_eq!(theme_key(&general("slate", "#000000", "#ffffff")), "slate");
+        assert_eq!(
+            theme_key(&general("gradient", "#13281a", "#4fa866")),
+            "gradient:#13281a:#4fa866:135"
+        );
     }
 }

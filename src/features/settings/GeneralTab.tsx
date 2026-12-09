@@ -62,25 +62,9 @@ function GradientEditor() {
     </button>
   );
   return (
-    <Row label="Gradient" stacked>
-      <div className="grid w-full grid-cols-[minmax(0,1fr)_15rem] gap-5">
-        <div className="flex min-w-0 flex-col gap-3">
-          <div
-            className="h-36 rounded-xl ring-1 ring-tint/15 transition-[background] duration-150"
-            style={{ background: gradientOf(g).css }}
-          />
-          <div className="flex items-center gap-2">
-            {stopButton("from", "From", g.gradientFrom)}
-            <IconButton label="Swap colors" onClick={() => set(g.gradientTo, g.gradientFrom, g.gradientAngle)}>
-              <ArrowLeftRight />
-            </IconButton>
-            {stopButton("to", "To", g.gradientTo)}
-            <div className="ml-auto flex items-center gap-3">
-              <span className="text-sm text-dim">Angle</span>
-              <AngleDial value={g.gradientAngle} onChange={(a) => set(g.gradientFrom, g.gradientTo, a)} size={44} />
-              <span className="num w-9 text-sm">{g.gradientAngle}°</span>
-            </div>
-          </div>
+    <Row label="Gradient" hint="The whole window is the preview." stacked>
+      <div className="grid w-full grid-cols-[minmax(0,1fr)_13rem] gap-6">
+        <div className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Gradient presets">
             {GRADIENTS.map((p) => {
               const chosen = p.from === g.gradientFrom && p.to === g.gradientTo && p.angle === g.gradientAngle;
@@ -94,16 +78,29 @@ function GradientEditor() {
                   title={p.label}
                   onClick={() => set(p.from, p.to, p.angle)}
                   className={cn(
-                    "h-7 w-11 rounded-md ring-1 transition-shadow",
-                    chosen ? "ring-2 ring-accent-fg" : "ring-tint/20 hover:ring-tint/40",
+                    "h-8 w-12 rounded-md ring-1 transition-[box-shadow,scale] duration-120 active:scale-95",
+                    chosen ? "ring-2 ring-accent-fg ring-offset-2 ring-offset-card" : "ring-tint/20 hover:ring-tint/45",
                   )}
                   style={{ background: `linear-gradient(${p.angle}deg, ${p.from}, ${p.to})` }}
                 />
               );
             })}
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {stopButton("from", "From", g.gradientFrom)}
+            <IconButton label="Swap colors" onClick={() => set(g.gradientTo, g.gradientFrom, g.gradientAngle)}>
+              <ArrowLeftRight />
+            </IconButton>
+            {stopButton("to", "To", g.gradientTo)}
+            <div className="ml-auto flex items-center gap-2.5">
+              <span className="text-sm text-dim">Angle</span>
+              <AngleDial value={g.gradientAngle} onChange={(a) => set(g.gradientFrom, g.gradientTo, a)} size={40} />
+              <span className="num w-9 text-sm">{g.gradientAngle}°</span>
+            </div>
+          </div>
         </div>
         <ColorPicker
+          compact
           value={current}
           onChange={(hex) =>
             stop === "from" ? set(hex, g.gradientTo, g.gradientAngle) : set(g.gradientFrom, hex, g.gradientAngle)
@@ -117,6 +114,7 @@ function GradientEditor() {
 export function GeneralTab() {
   const [s, patch] = useSettings();
   const g = s.general;
+  const gradient = gradientOf(g);
   const [blocked, setBlocked] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(
@@ -217,9 +215,25 @@ export function GeneralTab() {
                 g.theme === "gradient" ? "border-accent-fg" : "border-line hover:border-line-strong",
               )}
             >
-              <span className="flex h-16 p-1" style={{ background: gradientOf(g).css }}>
-                <span className="relative flex-1 rounded-md bg-black/45">
-                  <span className="absolute inset-x-3 bottom-2 h-5 rounded-sm bg-white/12" />
+              <span className="@container flex h-16 p-1" style={{ backgroundImage: gradient.css }}>
+                {/* Like the window: a light gradient lightens the middle, a dark one darkens it. */}
+                <span className={cn("relative flex-1 rounded-md", gradient.light ? "bg-white/45" : "bg-black/45")}>
+                  {/* The notch shows the frame's gradient, lined up with the frame around it. */}
+                  <span
+                    className="absolute top-0 left-1/2 h-2.5 w-2/5 -translate-x-1/2 rounded-b-md"
+                    style={{
+                      backgroundImage: gradient.css,
+                      // 100cqw is the frame's width inside its 0.25rem padding.
+                      backgroundSize: "calc(100cqw + 0.5rem) 4rem",
+                      backgroundPosition: "calc(-0.25rem - 0.3 * 100cqw) -0.25rem",
+                    }}
+                  />
+                  <span
+                    className={cn(
+                      "absolute inset-x-3 bottom-2 h-5 rounded-sm",
+                      gradient.light ? "bg-black/8" : "bg-white/12",
+                    )}
+                  />
                 </span>
               </span>
               <span className="block px-2.5 py-1.5 text-sm">Gradient</span>

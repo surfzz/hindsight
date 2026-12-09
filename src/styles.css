@@ -16,6 +16,8 @@
   --color-ink: var(--ink);
   --color-dim: var(--dim);
   --color-faint: var(--faint);
+  --color-chrome-dim: var(--chrome-dim);
+  --color-chrome-rec: var(--chrome-rec);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-ink: var(--accent-ink);
@@ -48,6 +50,7 @@
   --ease-out: cubic-bezier(0.22, 0.8, 0.32, 1);
   --animate-in: rise 160ms var(--ease-out);
   --animate-fade: fade 140ms linear;
+  --animate-page: page 240ms var(--ease-out);
   --animate-pop: pop 380ms var(--ease-out);
   --animate-pulse-dot: pulse-dot 1.6s steps(1) infinite;
 }
@@ -64,7 +67,11 @@
   --line-strong: rgb(255 255 255 / 0.13);
   --ink: #eceef2;
   --dim: #a1a8b4;
-  --faint: #737b89;
+  --faint: #868e9b;
+  /* Quiet icons and the record button in the window frame (top bar, nav pill, window buttons).
+     Same as --dim / --rec, except on gradients where the frame sits right on the user's colours. */
+  --chrome-dim: var(--dim);
+  --chrome-rec: var(--rec);
   --accent: #4c7dff;
   --accent-ink: #ffffff;
   --accent-soft: rgb(76 125 255 / 0.16);
@@ -100,7 +107,7 @@
   --raised: #2d323d;
   --hover: #363c48;
   --dim: #aab2c0;
-  --faint: #808a9b;
+  --faint: #8c96a7;
 }
 
 [data-scheme="light"] {
@@ -108,6 +115,7 @@
   --line-strong: rgb(16 20 32 / 0.17);
   --rec: #dc2f44;
   --rec-soft: rgb(220 47 68 / 0.12);
+  --chrome-rec: #b5172e;
   --ok: #0f8a57;
   --warn: #9a6400;
   --warn-dot: #efa21b;
@@ -130,22 +138,30 @@
   --stage: #e2e5eb;
 }
 
+/* Glass panels: --glass (set from the gradient in theme.ts) is how much of the gradient they hide. */
 [data-theme="gradient"] {
-  --card: rgb(14 15 19 / 0.74);
-  --raised: rgb(44 47 55 / 0.82);
-  --hover: rgb(58 62 72 / 0.9);
-  --line: rgb(255 255 255 / 0.09);
+  --card: rgb(12 14 18 / var(--glass, 0.62));
+  --raised: rgb(44 47 55 / 0.78);
+  --hover: rgb(58 62 72 / 0.88);
+  --line: rgb(255 255 255 / 0.1);
+  /* Text over see-through cards and icons right on the gradient need a little more lift.
+     theme.ts reads --chrome-dim, --chrome-rec and --dim to size the layers over the gradient. */
+  --faint: #959dab;
+  --chrome-dim: #c3c8d0;
+  --chrome-rec: #ff7a85;
 }
 
 [data-theme="gradient"][data-scheme="light"] {
   --panel: #f1f2f5;
-  --card: rgb(255 255 255 / 0.8);
+  --card: rgb(255 255 255 / var(--glass, 0.74));
   --raised: rgb(240 241 245 / 0.88);
   --hover: rgb(224 227 234 / 0.94);
   --line: rgb(16 20 32 / 0.1);
   --ink: #14161b;
-  --dim: #4a5160;
-  --faint: #666e7d;
+  --dim: #444b59;
+  --faint: #4f5765;
+  --chrome-dim: #343944;
+  --chrome-rec: #b5172e;
   --stage: #e2e5eb;
 }
 
@@ -298,6 +314,8 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
+  /* A monospace space is as wide as a digit; keep "41 GB" reading as one value. */
+  word-spacing: -0.3em;
 }
 
 @utility accent-fill {
@@ -372,6 +390,35 @@
   }
 }
 
+/* A soft light edge and shadow on the main panels; only the gradient theme needs depth. */
+@layer components {
+  [data-theme="gradient"] .glass {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.07),
+      0 14px 34px -22px rgb(0 0 0 / 0.75);
+  }
+  [data-theme="gradient"][data-scheme="light"] .glass {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.7),
+      0 12px 30px -22px rgb(16 20 32 / 0.4);
+  }
+}
+
+/* A placeholder in the shape of content that is still loading. */
+@utility skeleton {
+  background: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--tint) 6%, transparent) 40%,
+    color-mix(in oklab, var(--tint) 11%, transparent) 50%,
+    color-mix(in oklab, var(--tint) 6%, transparent) 60%
+  );
+  background-size: 300% 100%;
+  animation: shimmer 1.7s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 @utility checker {
   background-color: #0b0c0e;
 }
@@ -393,6 +440,20 @@
   }
   100% {
     transform: scale(1);
+  }
+}
+@keyframes page {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
   }
 }
 @keyframes fade {

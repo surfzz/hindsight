@@ -1,9 +1,14 @@
 //! Shape, motion and hit testing of the island: the pill that opens on hover.
 //!
 //! On screen the window keeps the open size the whole time and the black shape grows inside it,
-//! so the window never resizes or jitters. The closed row fades out and the open layout fades in
-//! at its final spot. Every motion follows a soft ease-out curve that cannot overshoot, and can turn
-//! around midway without a jump.
+//! so the window never resizes or jitters.
+//!
+//! Opening: the pill widens at once, which is the acknowledgement that the pointer arrived; its
+//! height follows a moment later. Both land with one tiny overshoot (about 1.5%, two pixels) and
+//! never swing back. The cover grows from its small spot into its large one as one object. The
+//! title, progress row and buttons fade in one after another and settle into place with the shape.
+//! Closing is quicker and plainer: everything shrinks together on a soft curve with no overshoot,
+//! and the open layout fades out first. Either way it can turn around midway without a jump.
 
 use std::time::{Duration, Instant};
 
@@ -16,14 +21,34 @@ pub const COVER: (f32, f32, f32) = (28.0, 25.0, 58.0);
 /// Where the title and artist start when there is a cover.
 pub const TEXT_X: f32 = 108.0;
 pub const PROGRESS_Y: f32 = 118.0;
+/// Clear room around the open island inside its window, so the landing overshoot is never cut off.
+pub const PAD: f32 = 3.0;
 
 /// How long the cursor may be gone before the island closes, so a slip off the edge is forgiven.
 const CLOSE_AFTER: Duration = Duration::from_millis(220);
-/// How long opening and closing take.
-const OPEN_TIME: f32 = 0.28;
-const CLOSE_TIME: f32 = 0.24;
+/// Opening: the height starts this long after the width.
+const HEIGHT_LAG: f32 = 0.03;
+/// Where the opening curve is within 0.2% of its goal and stops.
+const LAND: f32 = 0.31;
+const COVER_TIME: f32 = 0.28;
+/// The open layout's fade-in runs this long in all, each part starting a little after the last.
+const REVEAL_TIME: f32 = 0.33;
+/// Closing takes this long. The open layout's fade runs back over `FADE_OUT`, so the buttons are gone
+/// in about 65 ms and the title in about 80 ms, before the closed row comes back.
+const CLOSE_TIME: f32 = 0.20;
+const FADE_OUT: f32 = 0.10;
+/// How far each part of the open layout travels with the growing shape as it fades in.
+const SETTLE: f32 = 5.0;
 const BUTTON_GAP: f32 = 71.0;
 const BUTTON_REACH: f32 = 24.0;
+/// The progress bar's invisible hit band reaches this far above and below the bar, so the thin bar
+/// is easy to catch: 18 points in all.
+const SEEK_REACH: f32 = 9.0;
+/// And this far past its ends, so the very start and end can be aimed at.
+const SEEK_SPILL: f32 = 6.0;
+/// Room the time labels take at either end of the progress row.
+const TIME_LEFT: f32 = 36.0;
+const TIME_RIGHT: f32 = 38.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -36,6 +61,84 @@ pub const ACTIONS: [Action; 3] = [Action::Previous, Action::Toggle, Action::Next
 
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+pub fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The parts of the open layout, in the order they fade in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// Title, artist and the large equalizer.
+    Text,
+    Progress,
+    Buttons,
+}
+
+impl Part {
+    /// When this part starts fading in, as a share of `REVEAL_TIME`. 0.09 of it is about 30 ms.
+    fn start(self) -> f32 {
+        match self {
+            Part::Text => 0.18,
+            Part::Progress => 0.27,
+            Part::Buttons => 0.36,
+        }
+    }
+}
+
+/// How long each part's fade takes, as a share of `REVEAL_TIME`.
+const PART_FADE: f32 = 0.5;
+
+/// How far each piece of the island has come: 0 closed, 1 open.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pose {
+    /// The black shape's width and height. They pass 1 by a hair while the island lands.
+    pub wide: f32,
+    pub tall: f32,
+    /// The cover, on its way from its small spot to its large one. Never passes 1.
+    pub cover: f32,
+    /// Time along the open layout's fade-in, from which each part takes its own share.
+    pub reveal: f32,
+}
+
+impl Pose {
+    pub const CLOSED: Pose = Pose { wide: 0.0, tall: 0.0, cover: 0.0, reveal: 0.0 };
+    pub const OPEN: Pose = Pose { wide: 1.0, tall: 1.0, cover: 1.0, reveal: 1.0 };
+
+    /// The same amount for every piece, for previews and tests.
+    pub fn even(m: f32) -> Pose {
+        Pose { wide: m, tall: m, cover: m, reveal: m }
+    }
+
+    /// How far one part of the open layout has faded in.
+    pub fn part(&self, part: Part) -> f32 {
+        smoothstep((self.reveal - part.start()) / PART_FADE)
+    }
+
+    /// How much of the closed row (its title and small equalizer) still shows: it fades as the shape grows
+    /// down, and only comes back once the open title has mostly gone, so two titles never stack.
+    pub fn closed_row(&self) -> f32 {
+        (1.0 - smoothstep(self.tall / 0.45)) * (1.0 - self.part(Part::Text))
+    }
+}
+
+/// The opening curve: a quick start and a soft landing that passes the goal once by about 1.5% and
+/// settles without swinging back. A well-damped spring, stopped at `LAND` where it is within 0.2%.
+pub fn spring(t: f32) -> f32 {
+    const DAMPING: f32 = 0.8;
+    const RATE: f32 = 26.0;
+    const PUSH: f32 = 4.0;
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= LAND {
+        return 1.0;
+    }
+    let wd = RATE * (1.0 - DAMPING * DAMPING).sqrt();
+    let b = (DAMPING * RATE - PUSH) / wd;
+    1.0 - (-DAMPING * RATE * t).exp() * ((wd * t).cos() + b * (wd * t).sin())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,46 +173,109 @@ impl Frame {
         Self { screen: false, progress: false, align: 0.5, up: false }
     }
 
+    /// The window: the open island plus a little clear room around it.
     pub fn canvas(&self) -> (f32, f32) {
         if !self.screen {
             return SMALL;
         }
+        let (w, h) = self.open_size();
+        (w + 2.0 * PAD, h + 2.0 * PAD)
+    }
+
+    pub fn open_size(&self) -> (f32, f32) {
         (WIDE, if self.progress { 195.0 } else { 157.0 })
     }
 
-    /// The black shape at `morph` (0 closed, 1 open).
-    pub fn shape(&self, morph: f32) -> Rect {
+    /// The open island's top left corner in the window; the open layout is measured from here.
+    pub fn origin(&self) -> (f32, f32) {
+        if self.screen {
+            (PAD, PAD)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    /// The black shape in a given pose.
+    pub fn shape(&self, pose: Pose) -> Rect {
+        if !self.screen {
+            return Rect { l: 0.0, t: 0.0, r: SMALL.0, b: SMALL.1 };
+        }
+        let (ow, oh) = self.open_size();
         let (cw, ch) = self.canvas();
-        let m = if self.screen { morph.clamp(0.0, 1.0) } else { 0.0 };
-        let (w, h) = (lerp(SMALL.0, cw, m), lerp(SMALL.1, ch, m));
-        let l = (cw - w) * self.align;
-        let t = if self.up { ch - h } else { 0.0 };
+        let w = lerp(SMALL.0, ow, pose.wide.max(0.0)).min(cw);
+        let h = lerp(SMALL.1, oh, pose.tall.max(0.0)).min(ch);
+        let l = (PAD + (ow - w) * self.align).clamp(0.0, cw - w);
+        let t = (if self.up { PAD + oh - h } else { PAD }).clamp(0.0, ch - h);
         Rect { l, t, r: l + w, b: t + h }
     }
 
     /// The closed pill, which keeps its spot while the island opens.
     pub fn closed(&self) -> Rect {
-        self.shape(0.0)
+        self.shape(Pose::CLOSED)
     }
 
+    /// The cover's left, top, side and corner radius: one object on its way from the closed pill's
+    /// small spot to the open layout's large one.
+    pub fn cover(&self, pose: Pose) -> (f32, f32, f32, f32) {
+        let p = self.closed();
+        let (ox, oy) = self.origin();
+        let k = if self.screen { pose.cover.clamp(0.0, 1.0) } else { 0.0 };
+        let (l, t, side) = COVER;
+        (lerp(p.l + 7.0, ox + l, k), lerp(p.t + 7.0, oy + t, k), lerp(26.0, side, k), lerp(8.0, 12.0, k))
+    }
+
+    /// Where a part of the open layout sits from its final spot while it fades in: toward the closed
+    /// pill, so it travels with the growing shape and settles as the shape lands.
+    pub fn lift(&self, pose: Pose, part: Part) -> f32 {
+        (1.0 - pose.part(part)) * SETTLE * if self.up { 1.0 } else { -1.0 }
+    }
+
+    /// A button's centre once the island is open.
     pub fn button(&self, action: Action) -> (f32, f32) {
-        let mid = self.canvas().0 / 2.0;
+        let (ox, oy) = self.origin();
+        let mid = ox + self.open_size().0 / 2.0;
         let x = match action {
             Action::Previous => mid - BUTTON_GAP,
             Action::Toggle => mid,
             Action::Next => mid + BUTTON_GAP,
         };
-        (x, if self.progress { 159.0 } else { 121.0 })
+        (x, oy + if self.progress { 159.0 } else { 121.0 })
     }
 
-    /// The button under a point of the canvas, if the island is open there.
-    pub fn hit(&self, x: f32, y: f32, morph: f32) -> Option<Action> {
-        if !self.screen || morph < 0.5 || !self.shape(morph).contains(x, y) {
+    /// The progress bar's left and right ends and its middle, once the island is open.
+    pub fn bar(&self) -> (f32, f32, f32) {
+        let (ox, oy) = self.origin();
+        (ox + INSET + TIME_LEFT, ox + self.open_size().0 - INSET - TIME_RIGHT, oy + PROGRESS_Y)
+    }
+
+    /// How far along the bar a point is, from 0 at its left end to 1 at its right. While dragging
+    /// this follows the pointer anywhere, even off the island.
+    pub fn along(&self, x: f32) -> f32 {
+        let (l, r, _) = self.bar();
+        ((x - l) / (r - l)).clamp(0.0, 1.0)
+    }
+
+    /// Where on the progress bar a point lands, measured against where the bar is drawn in this
+    /// pose, once it is visible enough to aim at.
+    pub fn seek_at(&self, x: f32, y: f32, pose: Pose) -> Option<f32> {
+        if !self.screen || !self.progress || pose.part(Part::Progress) < 0.3 || !self.shape(pose).contains(x, y) {
             return None;
         }
+        let (l, r, mid) = self.bar();
+        let mid = mid + self.lift(pose, Part::Progress);
+        ((y - mid).abs() <= SEEK_REACH && x >= l - SEEK_SPILL && x <= r + SEEK_SPILL).then(|| self.along(x))
+    }
+
+    /// The button under a point of the canvas, measured against where the buttons are drawn in this
+    /// pose, once they are visible enough to aim at.
+    pub fn hit(&self, x: f32, y: f32, pose: Pose) -> Option<Action> {
+        if !self.screen || pose.part(Part::Buttons) < 0.3 || !self.shape(pose).contains(x, y) {
+            return None;
+        }
+        let lift = self.lift(pose, Part::Buttons);
         ACTIONS.into_iter().find(|a| {
             let (cx, cy) = self.button(*a);
-            (x - cx).hypot(y - cy) <= BUTTON_REACH
+            (x - cx).hypot(y - cy - lift) <= BUTTON_REACH
         })
     }
 }
@@ -202,10 +368,13 @@ impl Tween {
 
 #[derive(Default)]
 pub struct Motion {
-    pub morph: f32,
+    pub pose: Pose,
     pub open: bool,
     left_at: Option<Instant>,
-    tween: Tween,
+    /// Which way the current trip goes, the pose it started from and how long it has run.
+    heading: bool,
+    from: Pose,
+    trip: f32,
 }
 
 impl Motion {
@@ -218,12 +387,44 @@ impl Motion {
             self.open = false;
             self.left_at = None;
         }
-        self.tween.step(self.open, dt, OPEN_TIME, CLOSE_TIME);
-        self.morph = self.tween.value();
+        if self.open != self.heading {
+            // Turning around carries on from exactly where everything is.
+            self.heading = self.open;
+            self.from = self.pose;
+            self.trip = 0.0;
+        }
+        let dt = dt.max(0.0);
+        self.trip += dt;
+        self.pose = if self.heading { self.opening(dt) } else { self.closing(dt) };
+    }
+
+    fn opening(&self, dt: f32) -> Pose {
+        let reveal = (self.pose.reveal + dt / REVEAL_TIME).min(1.0);
+        let t = self.trip;
+        if t >= HEIGHT_LAG + LAND && reveal >= 1.0 {
+            return Pose::OPEN;
+        }
+        let f = self.from;
+        Pose {
+            wide: lerp(f.wide, 1.0, spring(t)),
+            tall: lerp(f.tall, 1.0, spring(t - HEIGHT_LAG)),
+            cover: lerp(f.cover, 1.0, curve((t - HEIGHT_LAG) / COVER_TIME)),
+            reveal,
+        }
+    }
+
+    fn closing(&self, dt: f32) -> Pose {
+        let reveal = (self.pose.reveal - dt / FADE_OUT).max(0.0);
+        let k = curve(self.trip / CLOSE_TIME);
+        if k >= 1.0 && reveal <= 0.0 {
+            return Pose::CLOSED;
+        }
+        let f = self.from;
+        Pose { wide: lerp(f.wide, 0.0, k), tall: lerp(f.tall, 0.0, k), cover: lerp(f.cover, 0.0, k), reveal }
     }
 
     pub fn moving(&self) -> bool {
-        self.tween.moving()
+        self.pose != if self.heading { Pose::OPEN } else { Pose::CLOSED }
     }
 
     pub fn reset(&mut self) {
@@ -252,13 +453,40 @@ mod tests {
         for f in frames() {
             for a in ACTIONS {
                 let (x, y) = f.button(a);
-                assert_eq!(f.hit(x, y, 1.0), Some(a));
-                assert_eq!(f.hit(x, y, 0.0), None, "a closed island has no buttons");
-                assert!(f.shape(1.0).contains(x, y - BUTTON_REACH) && f.shape(1.0).contains(x, y + BUTTON_REACH));
+                assert_eq!(f.hit(x, y, Pose::OPEN), Some(a));
+                assert_eq!(f.hit(x, y, Pose::CLOSED), None, "a closed island has no buttons");
+                let open = f.shape(Pose::OPEN);
+                assert!(open.contains(x, y - BUTTON_REACH) && open.contains(x, y + BUTTON_REACH));
             }
+            let (ox, oy) = f.origin();
             let (cl, ct, side) = COVER;
-            assert_eq!(f.hit(cl + side / 2.0, ct + side / 2.0, 1.0), None, "the cover is not a button");
-            assert_eq!(f.hit(f.canvas().0 / 2.0, PROGRESS_Y - 30.0, 1.0), None);
+            assert_eq!(f.hit(ox + cl + side / 2.0, oy + ct + side / 2.0, Pose::OPEN), None, "the cover is not a button");
+            assert_eq!(f.hit(ox + f.open_size().0 / 2.0, oy + PROGRESS_Y - 30.0, Pose::OPEN), None);
+            // The bar's hit band and the buttons never overlap.
+            if f.progress {
+                let (l, r, y) = f.bar();
+                for a in ACTIONS {
+                    let (bx, by) = f.button(a);
+                    assert!(by - BUTTON_REACH > y + SEEK_REACH, "{a:?} sits clear of the bar");
+                    assert_eq!(f.seek_at(bx, by, Pose::OPEN), None);
+                }
+                assert_eq!(f.hit((l + r) / 2.0, y, Pose::OPEN), None);
+            }
+        }
+    }
+
+    #[test]
+    fn while_the_buttons_settle_they_are_hit_where_they_are_drawn() {
+        for f in frames() {
+            let pose = Pose { reveal: 0.62, ..Pose::OPEN };
+            let lift = f.lift(pose, Part::Buttons);
+            assert!(lift.abs() > 1.0, "still travelling: {lift}");
+            for a in ACTIONS {
+                let (x, y) = f.button(a);
+                assert_eq!(f.hit(x, y + lift, pose), Some(a));
+                assert_eq!(f.hit(x, y + lift + 2.0 * BUTTON_REACH, pose), None);
+            }
+            assert_eq!(f.hit(f.button(Action::Toggle).0, f.button(Action::Toggle).1, Pose { reveal: 0.3, ..Pose::OPEN }), None, "not yet visible enough to aim at");
         }
     }
 
@@ -266,17 +494,28 @@ mod tests {
     fn the_closed_pill_never_moves_and_the_shape_stays_in_the_window() {
         for f in frames() {
             let (cw, ch) = f.canvas();
+            let (ow, oh) = f.open_size();
+            assert_eq!((cw, ch), (ow + 2.0 * PAD, oh + 2.0 * PAD));
             let closed = f.closed();
             assert_eq!((closed.r - closed.l, closed.b - closed.t), SMALL);
-            for i in 0..=20 {
-                let s = f.shape(i as f32 / 20.0);
-                assert!(s.l >= 0.0 && s.t >= 0.0 && s.r <= cw + 1e-3 && s.b <= ch + 1e-3);
+            for i in 0..=21 {
+                // Up to the landing overshoot and a little past it.
+                let s = f.shape(Pose::even(i as f32 / 20.0));
+                assert!(s.l >= 0.0 && s.t >= 0.0 && s.r <= cw + 1e-3 && s.b <= ch + 1e-3, "{s:?} in {cw}x{ch}");
                 assert!(s.l <= closed.l && s.r >= closed.r && s.t <= closed.t && s.b >= closed.b, "it only grows");
             }
-            assert_eq!(f.shape(1.0), Rect { l: 0.0, t: 0.0, r: cw, b: ch });
+            assert_eq!(f.shape(Pose::OPEN), Rect { l: PAD, t: PAD, r: PAD + ow, b: PAD + oh });
+            let over = f.shape(Pose { wide: 1.02, tall: 1.02, ..Pose::OPEN });
+            assert!(over.r - over.l > ow && over.b - over.t > oh, "the landing overshoot has room to show");
+            // The cover starts on the closed pill and ends on the open layout.
+            let (l, t, side, _) = f.cover(Pose::CLOSED);
+            assert_eq!((l, t, side), (closed.l + 7.0, closed.t + 7.0, 26.0));
+            let (l, t, side, _) = f.cover(Pose::OPEN);
+            assert_eq!((l, t, side), (PAD + COVER.0, PAD + COVER.1, COVER.2));
         }
         assert_eq!(Frame::pill().canvas(), SMALL);
-        assert_eq!(Frame::pill().shape(1.0), Frame::pill().closed());
+        assert_eq!(Frame::pill().shape(Pose::OPEN), Frame::pill().closed());
+        assert_eq!(Frame::pill().cover(Pose::OPEN), Frame::pill().cover(Pose::CLOSED));
     }
 
     #[test]
@@ -297,53 +536,175 @@ mod tests {
     }
 
     #[test]
-    fn it_opens_from_the_first_frame_without_overshoot_and_closes_after_a_grace() {
+    fn the_opening_curve_starts_quick_and_lands_with_one_tiny_overshoot() {
+        assert_eq!((spring(0.0), spring(LAND)), (0.0, 1.0));
+        assert!(spring(0.004) > 0.01, "it answers in the first frame");
+        let ms = |i: usize| i as f32 / 1000.0;
+        let ys: Vec<f32> = (0..=400).map(|i| spring(ms(i))).collect();
+        let fastest = ys.windows(2).map(|w| (w[1] - w[0]).abs() * 1000.0).fold(0.0, f32::max);
+        assert!(fastest < 12.0, "never faster than 12 widths a second: {fastest}");
+        let (peak_at, peak) = ys.iter().enumerate().fold((0, 0.0f32), |b, (i, y)| if *y > b.1 { (i, *y) } else { b });
+        assert!(peak > 1.01 && peak < 1.02, "one small overshoot: {peak}");
+        assert!(ys[..peak_at].windows(2).all(|w| w[1] >= w[0]), "straight up to the peak");
+        // After the peak it only comes down to rest; any swing back is far below a pixel.
+        assert!(ys[peak_at..].iter().all(|y| *y > 0.9995 && *y <= peak));
+        let before_stop = spring(LAND - 0.001);
+        assert!((before_stop - 1.0).abs() < 0.002, "stops without a visible snap: {before_stop}");
+    }
+
+    fn open_for(m: &mut Motion, start: Instant, frame_ms: u64, frames: u64) -> Vec<Pose> {
+        (1..=frames)
+            .map(|i| {
+                m.step(true, start + Duration::from_millis(i * frame_ms), frame_ms as f32 / 1000.0);
+                m.pose
+            })
+            .collect()
+    }
+
+    #[test]
+    fn it_opens_width_first_then_height_and_the_layout_follows_in_turn() {
         let mut m = Motion::default();
         let start = Instant::now();
-        let mut at = start;
-        let mut last = 0.0;
-        let mut settled = None;
-        let frame = 5;
-        for i in 1..=100 {
-            at = start + Duration::from_millis(i * frame);
-            m.step(true, at, frame as f32 / 1000.0);
-            assert!(m.morph >= last && m.morph <= 1.0, "no bounce: {} after {}", m.morph, last);
-            assert!(m.morph - last < 0.045, "no frame jumps: {} after {}", m.morph, last);
-            if i == 1 {
-                assert!(m.morph > 0.02, "the first frame already moves: {}", m.morph);
-            }
-            if !m.moving() && settled.is_none() {
-                settled = Some(i * frame);
-            }
-            last = m.morph;
+        let poses = open_for(&mut m, start, 4, 120);
+        let at = |ms: usize| poses[ms / 4 - 1];
+        assert!(at(4).wide > 0.01, "the first frame already moves: {:?}", at(4));
+        assert!(at(20).wide > at(20).tall + 0.05, "the width leads: {:?}", at(20));
+        assert!(at(120).tall > 0.75, "most of the way open soon: {:?}", at(120));
+        let settled = poses.iter().position(|p| *p == Pose::OPEN).map(|i| (i + 1) * 4);
+        assert!(settled.is_some_and(|t| (330..=360).contains(&t)), "settled after {settled:?} ms");
+        for w in poses.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert!((b.wide - a.wide).abs() < 0.05 && (b.tall - a.tall).abs() < 0.05, "no frame jumps: {a:?} then {b:?}");
+            assert!(b.cover >= a.cover && b.cover <= 1.0 && b.reveal >= a.reveal);
         }
-        assert!(settled.is_some_and(|t| (250..=320).contains(&t)), "settled after {settled:?} ms");
-        m.step(false, at + Duration::from_millis(16), 0.016);
-        assert_eq!(m.morph, 1.0, "a short slip off the edge does not close it");
+        let most = poses.iter().fold(0.0f32, |x, p| x.max(p.wide).max(p.tall));
+        assert!(most > 1.005 && most < 1.02, "one barely visible overshoot: {most}");
+        // Each part fades in after the one before, about 30 ms apart, and all are in before the shape lands.
+        let done = |part: Part| poses.iter().position(|p| p.part(part) >= 1.0).map(|i| (i + 1) * 4).unwrap();
+        let begun = |part: Part| poses.iter().position(|p| p.part(part) > 0.0).map(|i| (i + 1) * 4).unwrap();
+        assert!(begun(Part::Text) < begun(Part::Progress) && begun(Part::Progress) < begun(Part::Buttons));
+        assert!((20..=40).contains(&(begun(Part::Buttons) - begun(Part::Progress))));
+        assert!(done(Part::Buttons) <= settled.unwrap());
+        assert!(!m.moving());
+    }
+
+    #[test]
+    fn it_closes_quicker_without_overshoot_after_a_grace() {
+        let mut m = Motion::default();
+        let start = Instant::now();
+        open_for(&mut m, start, 4, 100);
+        let at = start + Duration::from_millis(400);
+        m.step(false, at, 0.016);
+        assert_eq!(m.pose, Pose::OPEN, "a short slip off the edge does not close it");
         m.step(true, at + Duration::from_millis(100), 0.016);
-        for i in 1..=140 {
-            m.step(false, at + Duration::from_millis(200 + i * frame), frame as f32 / 1000.0);
-            assert!(m.morph <= last && m.morph >= 0.0);
-            last = m.morph;
+        let mut last = m.pose;
+        let mut closed_at = None;
+        let mut buttons_gone = None;
+        // The frame on which closing began.
+        let mut began = None;
+        let mut t = at + Duration::from_millis(116);
+        for i in 1..=150u64 {
+            t += Duration::from_millis(4);
+            m.step(false, t, 0.004);
+            let p = m.pose;
+            if m.open {
+                assert_eq!(p, Pose::OPEN, "nothing moves during the grace");
+                continue;
+            }
+            let first = *began.get_or_insert(i);
+            // Milliseconds since closing began, counting this frame.
+            let since = (i + 1 - first) * 4;
+            assert!(p.wide <= last.wide && p.tall <= last.tall && p.cover <= last.cover && p.wide >= 0.0, "straight down: {last:?} then {p:?}");
+            assert!(last.wide - p.wide < 0.05 && last.tall - p.tall < 0.05, "no frame jumps: {last:?} then {p:?}");
+            assert!(p.part(Part::Text).min(p.closed_row()) < 0.3, "the two titles never stack: {p:?}");
+            if p.part(Part::Buttons) == 0.0 && buttons_gone.is_none() {
+                buttons_gone = Some(since);
+            }
+            if p == Pose::CLOSED && closed_at.is_none() {
+                closed_at = Some(since);
+            }
+            last = p;
         }
-        assert_eq!((m.open, m.morph, m.moving()), (false, 0.0, false));
+        let grace = began.map(|i| (i - 1) * 4);
+        assert!(grace.is_some_and(|g| (216..=228).contains(&g)), "a grace of about 220 ms: {grace:?}");
+        assert!(buttons_gone.is_some_and(|t| t <= 100), "the layout leaves first: {buttons_gone:?}");
+        assert!(closed_at.is_some_and(|t| (190..=240).contains(&t)), "closed after {closed_at:?} ms");
+        assert_eq!((m.open, m.pose, m.moving()), (false, Pose::CLOSED, false));
     }
 
     #[test]
     fn turning_around_midway_does_not_jump() {
+        let mut m = Motion::default();
+        let start = Instant::now();
+        open_for(&mut m, start, 4, 15);
+        let before = m.pose;
+        assert!(before.wide > 0.3 && before.wide < 0.95, "{before:?}");
+        // Leave and stay away past the grace, then come back halfway through closing.
+        let mut t = start + Duration::from_millis(60);
+        let mut last = before;
+        for _ in 0..90 {
+            t += Duration::from_millis(4);
+            m.step(false, t, 0.004);
+            assert!((m.pose.wide - last.wide).abs() < 0.05 && (m.pose.tall - last.tall).abs() < 0.05, "{last:?} then {:?}", m.pose);
+            last = m.pose;
+        }
+        assert!(!m.open && last.wide < before.wide);
+        for _ in 0..10 {
+            t += Duration::from_millis(4);
+            m.step(true, t, 0.004);
+            assert!((m.pose.wide - last.wide).abs() < 0.05 && (m.pose.tall - last.tall).abs() < 0.05, "{last:?} then {:?}", m.pose);
+            last = m.pose;
+        }
+        assert!(m.open && m.pose.wide > before.wide * 0.5);
+    }
+
+    #[test]
+    fn tweens_turn_around_without_a_jump() {
+        let (rise, fall) = (0.28, 0.24);
         let mut t = Tween::default();
         for _ in 0..20 {
-            t.step(true, 0.005, OPEN_TIME, CLOSE_TIME);
+            t.step(true, 0.005, rise, fall);
         }
         let before = t.value();
         assert!(before > 0.2 && before < 0.9);
-        t.step(false, 0.0, OPEN_TIME, CLOSE_TIME);
+        t.step(false, 0.0, rise, fall);
         assert!((t.value() - before).abs() < 1e-3, "{} then {}", before, t.value());
-        t.step(false, 0.005, OPEN_TIME, CLOSE_TIME);
+        t.step(false, 0.005, rise, fall);
         assert!(t.value() < before && before - t.value() < 0.05);
-        t.step(true, 0.0, OPEN_TIME, CLOSE_TIME);
+        t.step(true, 0.0, rise, fall);
         let back = t.value();
-        t.step(true, 0.005, OPEN_TIME, CLOSE_TIME);
+        t.step(true, 0.005, rise, fall);
         assert!(t.value() > back && t.value() - back < 0.045);
+    }
+
+    #[test]
+    fn the_progress_bar_is_easy_to_hit_and_follows_where_it_is_drawn() {
+        let f = Frame { screen: true, progress: true, align: 0.5, up: false };
+        let (l, r, y) = f.bar();
+        assert!(r - l > 200.0);
+        // Its ends and middle, across a band about 18 points tall around the 4-point bar.
+        assert_eq!(f.seek_at(l, y, Pose::OPEN), Some(0.0));
+        assert_eq!(f.seek_at(r, y, Pose::OPEN), Some(1.0));
+        assert!((f.seek_at((l + r) / 2.0, y + 8.5, Pose::OPEN).unwrap() - 0.5).abs() < 1e-4);
+        assert!(f.seek_at((l + r) / 2.0, y - 8.5, Pose::OPEN).is_some());
+        assert_eq!(f.seek_at((l + r) / 2.0, y + 10.0, Pose::OPEN), None);
+        assert_eq!(f.seek_at(l - 4.0, y, Pose::OPEN), Some(0.0), "a little past the end still counts");
+        assert_eq!(f.seek_at(l - 20.0, y, Pose::OPEN), None, "the time label is not the bar");
+        // Dragging follows the pointer anywhere, kept to the bar's ends.
+        assert_eq!(f.along(l - 300.0), 0.0);
+        assert_eq!(f.along(r + 300.0), 1.0);
+        // While opening it is hit where it is drawn, and not before it can be seen.
+        assert_eq!(f.seek_at((l + r) / 2.0, y, Pose { reveal: 0.3, ..Pose::OPEN }), None);
+        for reveal in [0.5, 0.6, 0.7] {
+            let pose = Pose { reveal, ..Pose::OPEN };
+            let lift = f.lift(pose, Part::Progress);
+            assert!(lift.abs() > 0.25, "{lift}");
+            assert!(f.seek_at((l + r) / 2.0, y + lift + 8.5, pose).is_some());
+            // Inside the band where the bar ends up, but not where it is now.
+            assert_eq!(f.seek_at((l + r) / 2.0, y - lift.signum() * 8.8, pose), None);
+        }
+        // Without a bar, or closed, there is nothing to hit.
+        assert_eq!(Frame { progress: false, ..f }.seek_at((l + r) / 2.0, y, Pose::OPEN), None);
+        assert_eq!(f.seek_at((l + r) / 2.0, y, Pose::CLOSED), None);
     }
 }

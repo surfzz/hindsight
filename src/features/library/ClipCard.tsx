@@ -1,6 +1,7 @@
 import { Check, Ellipsis, FileWarning, Star, Trash2 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
 import { ContextMenu, Menu } from "@/components/ui/menu";
+import { Skeleton } from "@/components/ui/misc";
 import { media } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
@@ -17,10 +18,14 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
   const start = (clip.trimInMs ?? 0) / 1000;
   return (
     <div
-      className={cn("relative aspect-video overflow-hidden checker", className)}
+      className={cn(
+        "relative aspect-video overflow-hidden",
+        loaded || broken || clip.missing ? "checker" : "skeleton",
+        className,
+      )}
       onPointerEnter={() => {
         if (!preview || clip.missing) return;
-        timer.current = window.setTimeout(() => setHover(true), 280);
+        timer.current = window.setTimeout(() => setHover(true), 180);
       }}
       onPointerLeave={() => {
         window.clearTimeout(timer.current);
@@ -83,10 +88,10 @@ export const ClipCard = memo(function ClipCard({
         {...drag.handlers}
         data-drag={phase}
         className={cn(
-          "group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform,opacity,box-shadow] duration-150",
+          "glass group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform,translate,scale,opacity,box-shadow] duration-150",
           selected
             ? "border-accent-fg bg-accent-soft"
-            : "border-line hover:border-line-strong hover:bg-raised",
+            : "border-line hover:-translate-y-0.5 hover:border-line-strong hover:bg-raised hover:shadow-[0_16px_32px_-18px_rgb(0_0_0/0.65)]",
           phase === "pressed" && "scale-[0.985]",
           phase === "dragging" &&
             "scale-[0.96] border-accent-fg opacity-45 shadow-[0_0_0_2px_var(--accent-fg)] duration-200",
@@ -112,7 +117,7 @@ export const ClipCard = memo(function ClipCard({
           {duration(effectiveDuration(clip))}
         </span>
         {clip.favorite && (
-          <Star className="pointer-events-none absolute top-2.5 left-2.5 size-4 fill-warn text-warn drop-shadow group-hover:opacity-0" />
+          <Star className="pointer-events-none absolute top-2.5 left-2.5 size-4 fill-warn-dot text-warn-dot drop-shadow group-hover:opacity-0" />
         )}
         {onToggle && (
           <button
@@ -140,7 +145,9 @@ export const ClipCard = memo(function ClipCard({
               {clip.name}
             </p>
             <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-dim">
-              <span className="truncate">{clip.game ?? kindLabel(clip)}</span>
+              <span className="truncate" title={clip.game ?? undefined}>
+                {clip.game ?? kindLabel(clip)}
+              </span>
               <span className="text-faint">·</span>
               <span className="shrink-0" title={fullDate(clip.createdAt)}>
                 {relativeDate(clip.createdAt)}
@@ -183,6 +190,20 @@ export const ClipCard = memo(function ClipCard({
     </ContextMenu>
   );
 });
+
+/** Stands in for a clip card while the clips load: same size, so nothing moves when they arrive. */
+export function ClipCardSkeleton() {
+  return (
+    <div aria-hidden="true" className="overflow-hidden rounded-lg border border-line bg-card">
+      <Skeleton className="aspect-video rounded-none" />
+      <div className="flex h-[68.5px] flex-col justify-center gap-2.5 px-3">
+        <Skeleton className="h-3 w-3/5" />
+        <Skeleton className="h-2.5 w-2/5" />
+        <Skeleton className="h-2.5 w-1/2" />
+      </div>
+    </div>
+  );
+}
 
 export function kindLabel(clip: Clip) {
   return { clip: "Clip", recording: "Recording", import: "Imported", export: "Exported video" }[clip.kind];

@@ -1,5 +1,5 @@
 import { Component, type ReactNode } from "react";
-import { api } from "@/lib/api";
+import { finishLoading } from "./splash";
 
 export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -9,7 +9,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
   }
 
   componentDidCatch() {
-    void api.uiReady().catch(() => undefined);
+    // Shows the window and takes the loading screen away, so the message is seen.
+    finishLoading();
   }
 
   render() {

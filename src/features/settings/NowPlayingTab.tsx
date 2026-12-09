@@ -182,7 +182,7 @@ export function NowPlayingTab() {
       </Group>
 
       <Group title="Look">
-        <Row label="Style" stacked hint={n.style === "pill" ? "Hover over it on your screen to pause or skip." : undefined}>
+        <Row label="Style" stacked hint={n.style === "pill" ? "Hover over it on your screen to pause, skip, or jump through the song." : undefined}>
           <div className="grid w-full grid-cols-3 gap-2.5" role="radiogroup" aria-label="Overlay style">
             {STYLES.map((st) => (
               <StyleTile key={st.value} config={n} value={st.value} label={st.label} chosen={n.style === st.value} onPick={() => set({ style: st.value })} />
@@ -233,7 +233,7 @@ export function NowPlayingTab() {
         <Toggle label="Cover art" checked={n.art} onChange={(v) => set({ art: v })} />
         <Toggle
           label="Progress bar"
-          hint={n.style === "pill" ? "Shown when the island is open." : undefined}
+          hint={n.style === "pill" ? "Shown when the island is open. Click or drag it to jump to a spot in the song." : undefined}
           checked={n.progress}
           onChange={(v) => set({ progress: v })}
         />

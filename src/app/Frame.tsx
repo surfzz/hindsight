@@ -95,7 +95,7 @@ function Control({
     >
       <span
         className={cn(
-          "grid h-7 w-8.5 place-items-center rounded-full text-dim transition-colors duration-100 [&_svg]:size-3.5",
+          "grid h-7 w-8.5 place-items-center rounded-full text-chrome-dim transition-colors duration-100 [&_svg]:size-3.5",
           danger
             ? "group-hover:bg-[#e81123] group-hover:text-white"
             : "group-hover:bg-tint/9 group-hover:text-ink",

@@ -11,7 +11,9 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
@@ -24,6 +26,10 @@ pub struct Library {
     tools: Option<Tools>,
     media: Arc<MediaRegistry>,
     deleted: Mutex<Vec<(u64, Vec<(Clip, Option<Trashed>)>)>>,
+    /// Held while the app itself deletes or restores files, so those are not
+    /// mistaken for files deleted outside the app halfway through.
+    busy: Mutex<()>,
+    recheck: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +82,8 @@ impl Library {
             tools,
             media,
             deleted: Mutex::new(Vec::new()),
+            busy: Mutex::new(()),
+            recheck: AtomicBool::new(false),
         }
     }
 
@@ -244,6 +252,7 @@ impl Library {
     }
 
     pub fn delete(&self, ids: &[i64], delete_files: bool) -> Result<Deleted> {
+        let _busy = self.busy.lock();
         let mut gone = Vec::new();
         let mut trashed = HashMap::new();
         let mut errors = Vec::new();
@@ -289,6 +298,7 @@ impl Library {
     }
 
     pub fn undo_delete(&self, id: u64) -> Result<usize> {
+        let _busy = self.busy.lock();
         let batch = {
             let mut deleted = self.deleted.lock();
             let at = deleted.iter().position(|(n, _)| *n == id);
@@ -366,6 +376,35 @@ impl Library {
         Ok(added)
     }
 
+    /// Drops clips whose file was deleted outside the app, for example in File
+    /// Explorer. Clips still being recorded are left alone, and so are files on a
+    /// drive that is not connected right now: those stay listed as missing.
+    pub fn forget_deleted(&self) -> Result<usize> {
+        let _busy = self.busy.lock();
+        let gone: Vec<i64> = self
+            .store
+            .clips(&Default::default())?
+            .into_iter()
+            .filter(|c| c.probed && deleted_outside(Path::new(&c.path)))
+            .map(|c| c.id)
+            .collect();
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        for c in self.store.remove_clips(&gone)? {
+            self.media.forget(Path::new(&c.path));
+            log::info!("{} was deleted outside Hindsight", c.path);
+        }
+        self.changed();
+        Ok(gone.len())
+    }
+
+    /// Asks the folder watcher to look for deleted files soon, for videos that
+    /// live outside the save folder.
+    pub fn check_soon(&self) {
+        self.recheck.store(true, Ordering::Relaxed);
+    }
+
     fn recover(&self, started: i64) {
         let Ok(all) = self.store.clips(&Default::default()) else {
             return;
@@ -381,6 +420,100 @@ impl Library {
                 log::warn!("could not recover {}: {e}", c.path);
             } else {
                 log::info!("recovered {}", c.path);
+            }
+        }
+    }
+}
+
+/// True when the file is gone while its drive is still there. A drive or network
+/// share that is not connected answers "not found" too, so check the drive.
+fn deleted_outside(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path
+            .ancestors()
+            .last()
+            .is_some_and(|root| !root.as_os_str().is_empty() && root.is_dir()),
+        _ => false,
+    }
+}
+
+/// Windows signals when a file or folder under the save folder is added,
+/// removed or renamed. Writing to a file does not signal.
+struct FolderWatch(windows::Win32::Foundation::HANDLE);
+
+impl FolderWatch {
+    fn new(root: &Path) -> Option<Self> {
+        use windows::Win32::Storage::FileSystem::{
+            FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE_DIR_NAME,
+            FILE_NOTIFY_CHANGE_FILE_NAME,
+        };
+        if !root.is_dir() {
+            return None;
+        }
+        let path = windows::core::HSTRING::from(root.as_os_str());
+        unsafe {
+            FindFirstChangeNotificationW(
+                &path,
+                true,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
+            )
+        }
+        .ok()
+        .map(Self)
+    }
+
+    /// Some(true) when something changed, None when the watch stopped working.
+    fn wait(&self, timeout: Duration) -> Option<bool> {
+        use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::Storage::FileSystem::FindNextChangeNotification;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        match unsafe { WaitForSingleObject(self.0, timeout.as_millis() as u32) } {
+            WAIT_OBJECT_0 => unsafe { FindNextChangeNotification(self.0) }.ok().map(|()| true),
+            WAIT_TIMEOUT => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for FolderWatch {
+    fn drop(&mut self) {
+        use windows::Win32::Storage::FileSystem::FindCloseChangeNotification;
+        let _ = unsafe { FindCloseChangeNotification(self.0) };
+    }
+}
+
+/// Keeps the library in step with the save folder: a clip or recording deleted
+/// there disappears from the app as well.
+fn watch_folder(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let mut watch: Option<(PathBuf, FolderWatch)> = None;
+    loop {
+        let root = state.paths.library(&state.settings());
+        if watch.as_ref().is_none_or(|(p, _)| *p != root) {
+            watch = FolderWatch::new(&root).map(|w| (root, w));
+        }
+        let changed = match &watch {
+            Some((_, w)) => match w.wait(Duration::from_secs(2)) {
+                Some(true) => {
+                    // Let a burst settle, such as a whole folder going to the Recycle Bin.
+                    while w.wait(Duration::from_millis(700)) == Some(true) {}
+                    true
+                }
+                Some(false) => false,
+                None => {
+                    watch = None;
+                    true
+                }
+            },
+            None => {
+                std::thread::sleep(Duration::from_secs(5));
+                false
+            }
+        };
+        let asked = state.library.recheck.swap(false, Ordering::Relaxed);
+        if changed || asked {
+            if let Err(e) = state.library.forget_deleted() {
+                log::warn!("could not check for deleted clips: {e}");
             }
         }
     }
@@ -456,6 +589,13 @@ pub fn start_maintenance(app: &AppHandle) {
             hindsight_engine::ring::remove_stale_segments(&state.paths.buffer());
             remove_partial_files(&state.paths.library(&state.settings()));
             state.library.recover(started);
+            if let Err(e) = state.library.forget_deleted() {
+                log::warn!("could not check for deleted clips: {e}");
+            }
+            let watcher = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("library-watch".into())
+                .spawn(move || watch_folder(watcher));
             state.media.prune_cache();
             crate::storage::run_cleanup(&app, false);
             crate::shrink::run_auto(&app);
@@ -468,4 +608,49 @@ pub fn start_maintenance(app: &AppHandle) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deleted_outside;
+    use std::path::Path;
+
+    #[test]
+    fn a_file_deleted_from_a_connected_drive_counts_as_deleted() {
+        let dir = std::env::temp_dir().join(format!("hindsight-deleted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!deleted_outside(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(deleted_outside(&file));
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(deleted_outside(&file), "a deleted folder takes its clips with it");
+    }
+
+    #[test]
+    fn a_file_on_a_disconnected_drive_is_kept() {
+        let free = ('G'..='Z').rev().find(|d| !Path::new(&format!("{d}:\\")).exists());
+        if let Some(d) = free {
+            assert!(!deleted_outside(Path::new(&format!("{d}:\\Hindsight\\Clips\\a.mp4"))));
+        }
+        assert!(!deleted_outside(Path::new("relative.mp4")));
+    }
+
+    #[test]
+    fn the_watch_signals_a_deleted_file_in_a_subfolder() {
+        use super::FolderWatch;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("hindsight-watch-{}", std::process::id()));
+        let game = dir.join("Clips").join("Valorant");
+        std::fs::create_dir_all(&game).unwrap();
+        let file = game.join("clip.mp4");
+        std::fs::write(&file, b"x").unwrap();
+        let watch = FolderWatch::new(&dir).expect("watch the folder");
+        assert_eq!(watch.wait(Duration::from_millis(100)), Some(false));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(watch.wait(Duration::from_secs(5)), Some(true));
+        drop(watch);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

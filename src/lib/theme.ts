@@ -34,6 +34,74 @@ function luminance(c: Rgb) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function contrast(x: number, y: number) {
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+/** Colours along the gradient, blended in sRGB like the browser does. */
+function stops(a: Rgb, b: Rgb, n = 11): Rgb[] {
+  return Array.from({ length: n }, (_, i) => {
+    const t = i / (n - 1);
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] as Rgb;
+  });
+}
+
+function worst(lums: number[], ink: number) {
+  return Math.min(...lums.map((l) => contrast(l, ink)));
+}
+
+// --ink of the dark and light schemes in styles.css, used to choose a gradient's scheme.
+const LIGHT_INK = luminance(rgb("#eceef2"));
+const DARK_INK = luminance(rgb("#14161b"));
+
+/**
+ * The weakest black (light = false) or white (light = true) layer, between `min` and `max`, that
+ * gives every colour in `checks` its contrast against every point of the gradient. `shade` is the
+ * black that other layers already add on top. Colours are theme tokens read from styles.css.
+ */
+function layerFor(
+  colors: Rgb[],
+  light: boolean,
+  checks: [color: string, target: number][],
+  min: number,
+  max: number,
+  shade = 0,
+) {
+  const over = light ? 255 : 0;
+  const inks = checks.filter(([c]) => HEX.test(c)).map(([c, t]) => [luminance(rgb(c)), t] as const);
+  if (!inks.length) return min;
+  for (let a = min; a < max; a += 0.02) {
+    const lums = colors.map((c) => luminance(c.map((v) => (v + (over - v) * a) * (1 - shade)) as Rgb));
+    if (inks.every(([ink, target]) => worst(lums, ink) >= target)) return a;
+  }
+  return max;
+}
+
+/**
+ * Gradient colours along the top bar, where the frame's icons sit. The gradient is fixed to the
+ * window, so which part of it shows up there depends on the window's shape and the angle.
+ */
+function topBar(a: Rgb, b: Rgb, angle: number, w: number, h: number): Rgb[] {
+  const rad = (angle * Math.PI) / 180;
+  const sin = Math.sin(rad);
+  const cos = Math.cos(rad);
+  const length = Math.abs(w * sin) + Math.abs(h * cos) || 1;
+  const out: Rgb[] = [];
+  for (const y of [0, 26, 56]) {
+    for (let i = 0; i <= 24; i++) {
+      const x = (w * i) / 24;
+      const t = Math.min(1, Math.max(0, 0.5 + ((x - w / 2) * sin - (y - h / 2) * cos) / length));
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+    }
+  }
+  return out;
+}
+
+const fill = (light: boolean, a: number) => {
+  const c = `rgb(${light ? "255 255 255" : "0 0 0"} / ${a.toFixed(2)})`;
+  return `linear-gradient(${c}, ${c})`;
+};
+
 export function gradientOf(g: Pick<General, "gradientFrom" | "gradientTo" | "gradientAngle">) {
   const from = HEX.test(g.gradientFrom) ? g.gradientFrom : DEFAULT_GRADIENT.from;
   const to = HEX.test(g.gradientTo) ? g.gradientTo : DEFAULT_GRADIENT.to;
@@ -41,32 +109,121 @@ export function gradientOf(g: Pick<General, "gradientFrom" | "gradientTo" | "gra
   const a = rgb(from);
   const b = rgb(to);
   const mid: Rgb = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+  const lum = luminance(mid);
+  const lums = stops(a, b).map(luminance);
+  // Dark text when it beats light text at the gradient's worst point, not just in the middle:
+  // a gradient that runs from pastel to mid-tone (Peach) reads far better with dark text.
+  const light = worst(lums, DARK_INK) > worst(lums, LIGHT_INK);
   return {
     css: `linear-gradient(${angle}deg, ${from}, ${to})`,
     mid: hex(mid),
-    light: luminance(mid) > 0.42,
+    light,
+    lum,
+    stops: stops(a, b),
+    from: a,
+    to: b,
+    angle,
+    /** Luminance of the lighter of the two colours. */
+    brightest: Math.max(luminance(a), luminance(b)),
   };
 }
 
 const DARK_MIDDLE =
   "radial-gradient(ellipse 72% 68% at 50% 50%, rgb(0 0 0 / 0.64), rgb(0 0 0 / 0.42) 58%, rgb(0 0 0 / 0.16))";
+/** Black the dark panel's edge already gets from DARK_MIDDLE. */
+const DARK_EDGE = 0.16;
+/** Contrast --dim needs on a dark panel's edge before it gets a deeper layer. */
+const PANEL_DARK_TARGET = 4;
 const LIGHT_MIDDLE =
-  "radial-gradient(ellipse 72% 68% at 50% 50%, rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.05) 58%, rgb(0 0 0 / 0)), linear-gradient(rgb(255 255 255 / 0.4), rgb(255 255 255 / 0.4))";
+  "radial-gradient(ellipse 72% 68% at 50% 50%, rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.05) 58%, rgb(0 0 0 / 0))";
+/** Black LIGHT_MIDDLE adds where side bars and section titles sit. */
+const LIGHT_SHADE = 0.05;
+
+/** Matches the key the window passes to the loading screen (theme_key in window.rs). */
+function themeKey(g: General) {
+  return g.theme === "gradient" ? `gradient:${g.gradientFrom}:${g.gradientTo}:${g.gradientAngle}` : g.theme;
+}
+
+const GRADIENT_VARS = ["--app", "--app-fill", "--panel-fill", "--glass"];
+
+let current: General | undefined;
+let resizeTimer: number | undefined;
+
+/** Which part of the gradient sits behind the top bar changes with the window's shape. */
+function onResize() {
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => {
+    if (current?.theme === "gradient") applyTheme(current);
+  }, 200);
+}
 
 export function applyTheme(g: General) {
   const root = document.documentElement;
+  if (!current) window.addEventListener("resize", onResize);
+  current = g;
   root.dataset.theme = g.theme;
   root.dataset.accent = g.accent;
   if (g.theme === "gradient") {
     const grad = gradientOf(g);
     root.style.setProperty("--app", grad.mid);
-    root.style.setProperty("--app-fill", grad.css);
-    root.style.setProperty("--panel-fill", `${grad.light ? LIGHT_MIDDLE : DARK_MIDDLE}, ${grad.css}`);
     root.dataset.scheme = grad.light ? "light" : "dark";
+    // The frame (top bar, nav pill, window buttons) and the panel's edges sit right on the
+    // gradient. The frame's layer is sized for the part of the gradient behind the top bar, the
+    // only place it has icons, so the rest of the user's colours are not dimmed for nothing. Where their quiet icons and text would get too faint, a black or white layer just
+    // strong enough is laid over it; gradients that already read well are left as chosen.
+    const css = getComputedStyle(root);
+    const token = (name: string) => css.getPropertyValue(name).trim();
+    const bar = topBar(grad.from, grad.to, grad.angle, window.innerWidth || 1320, window.innerHeight || 840);
+    const frame = layerFor(bar, grad.light, [[token("--chrome-dim"), 4.5], [token("--chrome-rec"), 3]], 0, 0.6);
+    root.style.setProperty("--app-fill", frame > 0 ? `${fill(grad.light, frame)}, ${grad.css}` : grad.css);
+    const panel = grad.light
+      ? layerFor(grad.stops, true, [[token("--dim"), 4.6], [token("--faint"), 4.9]], 0.4, 0.65, LIGHT_SHADE)
+      : layerFor(grad.stops, false, [[token("--dim"), PANEL_DARK_TARGET]], 0, 0.3, DARK_EDGE);
+    const middle = grad.light ? LIGHT_MIDDLE : DARK_MIDDLE;
+    root.style.setProperty(
+      "--panel-fill",
+      panel > 0 ? `${middle}, ${fill(grad.light, panel)}, ${grad.css}` : `${middle}, ${grad.css}`,
+    );
+    // Panels let the gradient show through, less so on brighter gradients to keep text readable.
+    const glass = grad.light ? 0.74 : Math.min(0.8, 0.47 + grad.lum * 0.95);
+    root.style.setProperty("--glass", glass.toFixed(2));
   } else {
-    root.style.removeProperty("--app");
-    root.style.removeProperty("--app-fill");
-    root.style.removeProperty("--panel-fill");
+    for (const name of GRADIENT_VARS) root.style.removeProperty(name);
     root.dataset.scheme = g.theme === "white" || g.theme === "pink" ? "light" : "dark";
+  }
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => saveBoot(g), 300);
+}
+
+let saveTimer: number | undefined;
+
+/** Saves what the loading screen needs to draw this theme before the app has loaded. */
+function saveBoot(g: General) {
+  const root = document.documentElement;
+  const css = getComputedStyle(root);
+  const read = (name: string) => css.getPropertyValue(name).trim();
+  const vars: Record<string, string> = {
+    "--boot-fill": read("--app-fill"),
+    "--boot-panel": read("--panel-fill"),
+    "--boot-accent": read("--accent-fg"),
+    "--boot-ink": read("--ink"),
+  };
+  for (const name of GRADIENT_VARS) {
+    const value = root.style.getPropertyValue(name);
+    if (value) vars[name] = value;
+  }
+  try {
+    localStorage.setItem(
+      "hindsight-boot",
+      JSON.stringify({
+        key: themeKey(g),
+        theme: root.dataset.theme,
+        accent: root.dataset.accent,
+        scheme: root.dataset.scheme,
+        vars,
+      }),
+    );
+  } catch {
+    // Storage can be full or off; the loading screen then uses the window's colour.
   }
 }

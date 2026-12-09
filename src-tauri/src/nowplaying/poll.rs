@@ -17,6 +17,8 @@ pub struct Found {
 enum Ask {
     Want { active: bool, browsers: bool },
     Control(Action),
+    /// Move the song to this share of the way through.
+    Seek(f64),
 }
 
 type Latest = Arc<Mutex<Option<Option<Found>>>>;
@@ -25,6 +27,8 @@ pub struct Poller {
     tx: Sender<Ask>,
     latest: Latest,
     wanted: Option<(bool, bool)>,
+    /// The player's answer to the last seek, once: whether it took it.
+    sought: Arc<Mutex<Option<bool>>>,
 }
 
 impl Poller {
@@ -32,6 +36,8 @@ impl Poller {
         let (tx, rx) = channel::<Ask>();
         let latest: Latest = Arc::new(Mutex::new(None));
         let out = latest.clone();
+        let sought: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let told = sought.clone();
         let _ = std::thread::Builder::new().name("now-playing-poll".into()).spawn(move || {
             let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             let mut reader = Reader::new();
@@ -58,10 +64,24 @@ impl Poller {
                     }
                     Ok(Ask::Control(action)) => {
                         if let Some(s) = session.as_ref() {
-                            media::control(s, action);
+                            let took = media::control(s, action);
+                            if !took {
+                                log::info!("now playing: the player did not take {action:?}");
+                            }
                         }
                         quick = 4;
                         due = Instant::now() + Duration::from_millis(150);
+                        continue;
+                    }
+                    Ok(Ask::Seek(fraction)) => {
+                        let took = session.as_ref().is_some_and(|s| media::seek(s, fraction));
+                        if !took {
+                            log::info!("now playing: the player did not take a seek to {:.0}%", fraction * 100.0);
+                        }
+                        *told.lock() = Some(took);
+                        // Look again soon, so the bar learns the new position at once.
+                        quick = 4;
+                        due = Instant::now() + Duration::from_millis(100);
                         continue;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
@@ -84,7 +104,7 @@ impl Poller {
                 quick = (quick - 1).max(0);
             }
         });
-        Self { tx, latest, wanted: None }
+        Self { tx, latest, wanted: None, sought }
     }
 
     /// Turns asking on or off and says whether browsers count as players.
@@ -97,6 +117,17 @@ impl Poller {
 
     pub fn control(&self, action: Action) {
         let _ = self.tx.send(Ask::Control(action));
+    }
+
+    /// Asks the player to move the song to `fraction` of the way through.
+    pub fn seek(&self, fraction: f64) {
+        *self.sought.lock() = None;
+        let _ = self.tx.send(Ask::Seek(fraction));
+    }
+
+    /// The player's answer to the last seek, once it has given it.
+    pub fn sought(&self) -> Option<bool> {
+        self.sought.lock().take()
     }
 
     /// The newest answer, once: `Some(None)` means nothing is playing.

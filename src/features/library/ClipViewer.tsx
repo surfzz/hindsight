@@ -364,7 +364,7 @@ function Player({
             <IconButton label="End of selection" onClick={() => seek(range[1] - 0.05)}>
               <SkipForward />
             </IconButton>
-            <span className="num ml-2 text-sm">
+            <span className="num ml-2 shrink-0 text-sm whitespace-nowrap">
               <Timecode position={position} />
               <span className="text-faint"> / {timecode(full)}</span>
             </span>

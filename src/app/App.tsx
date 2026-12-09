@@ -12,6 +12,7 @@ import { SettingsPage } from "@/features/settings/SettingsPage";
 import { api, on } from "@/lib/api";
 import { Frame } from "./Frame";
 import { Notch, StatusMenu } from "./Notch";
+import { finishLoading } from "./splash";
 import { useApp } from "./store";
 import { Toasts } from "./Toasts";
 
@@ -55,14 +56,14 @@ export function App() {
   }, [queries]);
 
   useEffect(() => {
-    if (ready) requestAnimationFrame(() => void api.uiReady());
+    if (ready) requestAnimationFrame(finishLoading);
   }, [ready]);
 
   if (!ready) return null;
   return (
     <>
       <Frame start={<StatusMenu />} notch={<Notch />}>
-        <div key={route} className="h-full animate-fade">
+        <div key={route} className="h-full animate-page">
           {route === "home" && <HomePage />}
           {route === "clips" && <ClipsPage />}
           {route === "editor" && <EditorPage />}

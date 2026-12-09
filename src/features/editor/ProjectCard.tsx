@@ -3,6 +3,7 @@ import { Clapperboard, Ellipsis } from "lucide-react";
 import { attempt, useApp } from "@/app/store";
 import { confirm, prompt } from "@/components/ui/dialog";
 import { Menu } from "@/components/ui/menu";
+import { Skeleton } from "@/components/ui/misc";
 import { api, media } from "@/lib/api";
 import { duration, plural, relativeDate } from "@/lib/format";
 import type { ProjectSummary } from "@/lib/types";
@@ -16,6 +17,20 @@ export async function openProject(id: number) {
   if (done) useApp.getState().go("editor");
 }
 
+/** Stands in for a project card while projects load. */
+export function ProjectCardSkeleton() {
+  return (
+    <div aria-hidden="true" className="flex items-center gap-3 rounded-lg border border-line bg-card p-2">
+      <Skeleton className="aspect-video w-20 shrink-0" />
+      <div className="flex flex-1 flex-col gap-2">
+        <Skeleton className="h-3 w-3/5" />
+        <Skeleton className="h-2.5 w-2/5" />
+        <Skeleton className="h-2.5 w-1/3" />
+      </div>
+    </div>
+  );
+}
+
 export function ProjectCard({ project }: { project: ProjectSummary }) {
   const { data: cover } = useQuery({
     queryKey: ["clips", "one", project.coverClip],
@@ -24,7 +39,7 @@ export function ProjectCard({ project }: { project: ProjectSummary }) {
   });
   return (
     <div
-      className="group flex items-center gap-3 rounded-lg border border-line bg-card p-2 transition-colors hover:border-line-strong hover:bg-raised"
+      className="glass group flex items-center gap-3 rounded-lg border border-line bg-card p-2 transition-colors hover:border-line-strong hover:bg-raised"
       onClick={() => void openProject(project.id)}
     >
       <div className="grid aspect-video w-20 shrink-0 place-items-center overflow-hidden rounded-md bg-field text-faint">

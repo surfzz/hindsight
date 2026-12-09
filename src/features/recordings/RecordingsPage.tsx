@@ -5,7 +5,7 @@ import { useRecordingClock } from "@/app/status";
 import { Button, IconButton } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/form";
 import { Menu } from "@/components/ui/menu";
-import { Badge, EmptyState, Kbd, Spinner } from "@/components/ui/misc";
+import { Badge, EmptyState, Kbd, Skeleton } from "@/components/ui/misc";
 import { Thumb } from "@/features/library/ClipCard";
 import { clipMenu, deleteClips, editClips, effectiveDuration } from "@/features/library/actions";
 import { api } from "@/lib/api";
@@ -40,9 +40,17 @@ export function RecordingsPage() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         {isPending ? (
-          <div className="grid h-40 place-items-center">
-            <Spinner />
-          </div>
+          <ul aria-hidden="true" className="flex flex-col gap-1.5">
+            {Array.from({ length: 5 }, (_, i) => (
+              <li key={i} className="flex items-center gap-4 rounded-lg border border-line bg-card p-2 pr-3">
+                <Skeleton className="aspect-video w-36 shrink-0" />
+                <div className="flex flex-1 flex-col gap-2.5">
+                  <Skeleton className="h-3.5 w-2/5" />
+                  <Skeleton className="h-3 w-1/4" />
+                </div>
+              </li>
+            ))}
+          </ul>
         ) : list.length === 0 ? (
           <EmptyState icon={<Video />} title={term ? "Nothing matches" : "No recordings yet"}>
             {term
@@ -142,7 +150,7 @@ function ControlBar() {
 function RecordingRow({ clip, onOpen }: { clip: Clip; onOpen: () => void }) {
   return (
     <li
-      className="group flex items-center gap-4 rounded-lg border border-line bg-card p-2 pr-3 transition-colors hover:border-line-strong hover:bg-raised"
+      className="glass group flex items-center gap-4 rounded-lg border border-line bg-card p-2 pr-3 transition-colors hover:border-line-strong hover:bg-raised"
       onClick={onOpen}
     >
       <Thumb clip={clip} className="w-36 shrink-0 rounded-md" />

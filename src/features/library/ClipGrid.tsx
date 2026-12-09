@@ -46,7 +46,7 @@ export function ClipGrid({
       <div ref={scroller} className="h-full overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
         <div
           className="relative"
-          style={{ height: virtual.getTotalSize() + 8, margin: `0 ${padding}px ${padding}px` }}
+          style={{ height: virtual.getTotalSize() + 8, margin: `4px ${padding}px ${padding}px` }}
         >
           {size.width > 0 &&
             virtual.getVirtualItems().map((row) => (

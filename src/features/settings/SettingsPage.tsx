@@ -47,8 +47,12 @@ export function SettingsPage() {
           </button>
         ))}
       </nav>
-      <div key={current.id} className="min-w-0 flex-1 animate-fade overflow-y-auto px-9 pt-2 pb-6">
-        <div className="mx-auto flex max-w-180 flex-col gap-7 pb-10">{current.view()}</div>
+      <div key={current.id} className="flex min-w-0 flex-1 animate-fade overflow-y-auto px-9 pt-2 pb-6 [scrollbar-gutter:stable]">
+        {/* The spare room is split so the column sits in the middle of the window, not of
+            the space beside the menu; the right spacer gives way first when room runs out. */}
+        <div className="flex-[1_1_0]" />
+        <div className="flex max-w-180 min-w-0 flex-[0_1_45rem] flex-col gap-8 pb-10">{current.view()}</div>
+        <div className="flex-[1_40_11.5rem]" />
       </div>
     </div>
   );

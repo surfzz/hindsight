@@ -30,14 +30,14 @@ export function Group({
 }) {
   return (
     <section>
-      <div className="mb-2.5 flex items-end justify-between gap-4">
+      <div className="mb-2 flex min-h-7 items-end justify-between gap-4 px-1">
         <div>
-          <h2 className="text-lg font-semibold">{title}</h2>
+          <h2 className="text-base font-semibold">{title}</h2>
           {description && <p className="mt-0.5 text-sm text-dim">{description}</p>}
         </div>
         {action}
       </div>
-      <div className="rounded-xl border border-line bg-card">{children}</div>
+      <div className="glass rounded-xl border border-line bg-card">{children}</div>
     </section>
   );
 }

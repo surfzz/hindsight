@@ -20,11 +20,27 @@ pub struct Song {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
+    /// Whether the player takes a press on previous, either to go back or to restart the song.
+    pub can_previous: bool,
+    pub can_next: bool,
+    /// Whether the player lets the song be moved to another point. Some turn this off, for example
+    /// Apple Music while shuffling a playlist; the island then shows its bar dimmed and ignores it.
+    pub can_seek: bool,
 }
 
 impl Song {
     pub fn key(&self) -> (String, String, String) {
         (self.app.clone(), self.title.clone(), self.artist.clone())
+    }
+
+    /// Whether the player takes this button right now. Some players turn previous off, for
+    /// example Apple Music while shuffling; the island then shows it dimmed instead of ignoring presses.
+    pub fn can(&self, action: Action) -> bool {
+        match action {
+            Action::Previous => self.can_previous,
+            Action::Toggle => true,
+            Action::Next => self.can_next,
+        }
     }
 }
 
@@ -86,13 +102,71 @@ pub struct Reader {
     last: Option<String>,
 }
 
-/// Sends a button press to the player without waiting for its answer.
-pub fn control(session: &Session, action: Action) {
-    let _ = match action {
+/// Which buttons the player takes now: previous, next, and moving within the song.
+fn buttons(session: &Session) -> (bool, bool, bool) {
+    let Ok(c) = session.GetPlaybackInfo().and_then(|i| i.Controls()) else {
+        // A player that does not say is given the benefit of the doubt.
+        return (true, true, false);
+    };
+    (
+        c.IsPreviousEnabled().unwrap_or(true),
+        c.IsNextEnabled().unwrap_or(true),
+        c.IsPlaybackPositionEnabled().unwrap_or(false),
+    )
+}
+
+/// How long a player may take to answer a button press.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Waits for the player's answer to a request, which is whether it took it. The request must be
+/// kept until the player answers: dropping it early cancels it, and the player never sees it.
+macro_rules! answer {
+    ($op:expr) => {{
+        match $op {
+            Err(_) => false,
+            Ok(op) => {
+                let start = Instant::now();
+                loop {
+                    match op.Status().map(|s| s.0) {
+                        // Started: still waiting on the player.
+                        Ok(0) if start.elapsed() < ANSWER => std::thread::sleep(std::time::Duration::from_millis(5)),
+                        // Completed.
+                        Ok(1) => break op.GetResults().unwrap_or(false),
+                        _ => break false,
+                    }
+                }
+            }
+        }
+    }};
+}
+
+/// Moves the song to `fraction` of the way through, measured on the player's own timeline and
+/// kept inside the range it allows, and waits for its answer.
+pub fn seek(session: &Session, fraction: f64) -> bool {
+    let (_, _, allowed) = buttons(session);
+    let Ok(t) = session.GetTimelineProperties() else { return false };
+    let ticks = |d: windows::core::Result<windows::Foundation::TimeSpan>| d.map(|d| d.Duration).unwrap_or(0);
+    let (start, end) = (ticks(t.StartTime()), ticks(t.EndTime()));
+    if !allowed || end <= start {
+        return false;
+    }
+    let mut at = start + ((end - start) as f64 * fraction.clamp(0.0, 1.0)) as i64;
+    let (lo, hi) = (ticks(t.MinSeekTime()), ticks(t.MaxSeekTime()));
+    if hi > lo {
+        at = at.clamp(lo, hi);
+    }
+    answer!(session.TryChangePlaybackPositionAsync(at))
+}
+
+/// Sends a button press to the player and waits for its answer, which is whether it took it.
+pub fn control(session: &Session, action: Action) -> bool {
+    let (previous, _, seek) = buttons(session);
+    answer!(match action {
+        Action::Previous if !previous && seek => session.TryChangePlaybackPositionAsync(0),
         Action::Previous => session.TrySkipPreviousAsync(),
         Action::Toggle => session.TryTogglePlayPauseAsync(),
         Action::Next => session.TrySkipNextAsync(),
-    };
+    })
 }
 
 impl Reader {
@@ -159,7 +233,11 @@ impl Reader {
             duration = end as f64 / 1e7;
             position = ((pos + since) as f64 / 1e7).min(duration.max(0.0));
         }
-        Some((Song { app, source, title, artist, album, playing, position, duration }, session))
+        let (previous, next, seek) = buttons(&session);
+        let (can_previous, can_next) = (previous || seek, next);
+        // Without a length there is nowhere on the bar to aim at.
+        let can_seek = seek && duration >= 1.0;
+        Some((Song { app, source, title, artist, album, playing, position, duration, can_previous, can_next, can_seek }, session))
     }
 }
 
@@ -244,6 +322,26 @@ pub fn dominant(bgra: &[u8]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_pause_is_always_offered_and_skips_follow_the_player() {
+        let song = Song {
+            app: String::new(),
+            source: String::new(),
+            title: "x".into(),
+            artist: String::new(),
+            album: String::new(),
+            playing: true,
+            position: 0.0,
+            duration: 0.0,
+            can_previous: false,
+            can_next: true,
+            can_seek: false,
+        };
+        assert!(!song.can(Action::Previous) && song.can(Action::Toggle) && song.can(Action::Next));
+        let song = Song { can_previous: true, can_next: false, ..song };
+        assert!(song.can(Action::Previous) && !song.can(Action::Next));
+    }
 
     #[test]
     fn sources_get_friendly_names() {

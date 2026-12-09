@@ -161,7 +161,7 @@ function Transport({
           <ChevronsRight />
         </IconButton>
       </div>
-      <div className="flex min-w-0 items-center justify-end gap-1">
+      <div className="flex items-center justify-end gap-1">
         <Segmented
           label="Preview speed"
           size="sm"
@@ -172,7 +172,7 @@ function Transport({
         />
         <Select
           label="Preview speed"
-          className="w-19 @[760px]:hidden"
+          className="w-19 shrink-0 @[760px]:hidden"
           value={String(rate)}
           onChange={(v) => usePlayback.setState({ rate: Number(v) })}
           options={RATES.map((v) => ({ value: String(v), label: `${v}×` }))}
@@ -235,7 +235,7 @@ function Clock({ total }: { total: number }) {
   return (
     <span className="num text-sm whitespace-nowrap">
       <span ref={ref} />
-      <span className="text-faint"> / {timecode(total)}</span>
+      <span className="hidden text-faint @[560px]:inline"> / {timecode(total)}</span>
     </span>
   );
 }
