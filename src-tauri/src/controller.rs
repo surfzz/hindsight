@@ -40,6 +40,8 @@ pub struct TargetInfo {
     pub kind: &'static str,
     pub name: String,
     pub game: Option<String>,
+    /// Picked by Hindsight because it follows the game, not chosen by the user.
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +89,7 @@ struct Desired {
     name: String,
     game: Option<String>,
     pid: u32,
+    automatic: bool,
 }
 
 #[derive(Clone)]
@@ -107,6 +110,12 @@ struct Shared {
     recording_row: Option<i64>,
 }
 
+#[derive(Default)]
+struct PictureCache {
+    source: Option<(std::path::PathBuf, Option<std::time::SystemTime>)>,
+    image: Option<Arc<hindsight_engine::grade::OverlayImage>>,
+}
+
 pub struct Controller {
     app: AppHandle,
     library: Arc<Library>,
@@ -117,6 +126,7 @@ pub struct Controller {
     rx: Mutex<Option<Receiver<Command>>>,
     mic_muted: AtomicBool,
     overlay: Mutex<Option<hindsight_engine::grade::Overlay>>,
+    picture: Mutex<PictureCache>,
     saving: AtomicBool,
     closing: AtomicBool,
     session_counter: AtomicU64,
@@ -135,6 +145,7 @@ impl Controller {
             rx: Mutex::new(Some(rx)),
             mic_muted: AtomicBool::new(false),
             overlay: Mutex::new(None),
+            picture: Mutex::new(PictureCache::default()),
             saving: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             session_counter: AtomicU64::new(1),
@@ -163,6 +174,8 @@ impl Controller {
                 Worker {
                     me: me.clone(),
                     game: None,
+                    last_exe: None,
+                    scan_at: None,
                     manual_wanted: false,
                     retry_at: None,
                     failures: 0,
@@ -183,7 +196,38 @@ impl Controller {
 
     pub fn apply_settings(&self, settings: Settings) {
         *self.settings.lock() = settings.clone();
+        if let Some(r) = self.recorder() {
+            r.set_picture(self.picture_overlay(&settings));
+        }
         let _ = self.tx.send(Command::Settings(Box::new(settings)));
+    }
+
+    /// The user's overlay picture as it should be drawn, or nothing when it is off or cannot be
+    /// read. The file is read again only when its path or its last change time is new.
+    fn picture_overlay(&self, s: &Settings) -> Option<hindsight_engine::grade::Overlay> {
+        let p = &s.recording.picture;
+        if !p.wanted() {
+            return None;
+        }
+        let path = std::path::PathBuf::from(p.path.trim());
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let mut cache = self.picture.lock();
+        let source = (path.clone(), stamp);
+        if cache.source.as_ref() != Some(&source) {
+            cache.image = match hindsight_engine::picture::load(&path, hindsight_engine::picture::MAX_SIDE) {
+                Ok(image) => {
+                    log::info!("overlay picture {}x{}", image.width, image.height);
+                    Some(Arc::new(image))
+                }
+                Err(e) => {
+                    log::warn!("{e}; clips are saved without it");
+                    None
+                }
+            };
+            cache.source = Some(source);
+        }
+        let image = cache.image.clone()?;
+        Some(hindsight_engine::picture::overlay(image, &p.position, p.x, p.y, p.size, p.opacity, p.margin))
     }
 
     pub fn session_view(&self) -> Option<(u32, Option<String>)> {
@@ -254,6 +298,7 @@ impl Controller {
                 kind: s.desired.kind,
                 name: s.desired.name.clone(),
                 game: s.desired.game.clone(),
+                automatic: s.desired.automatic,
             }),
             message: shared.message.clone(),
             session: session.map(|s| s.recorder.info().clone()),
@@ -310,12 +355,15 @@ impl Controller {
             }
         };
         let Some((replay, game, info)) = source else {
-            let why = match self.status().state {
-                CaptureState::Off => "Background capture is off.",
-                CaptureState::Waiting => "No game is being captured yet.",
-                _ => "Nothing has been captured yet.",
+            let status = self.status();
+            let why = match status.state {
+                CaptureState::Off => "Background capture is off.".to_string(),
+                CaptureState::Waiting => status
+                    .message
+                    .unwrap_or_else(|| "No game is being captured yet.".into()),
+                _ => "Nothing has been captured yet.".to_string(),
             };
-            self.feedback_error("Nothing to save", why);
+            self.feedback_error("Nothing to save", &why);
             return;
         };
         if self.saving.swap(true, Relaxed) {
@@ -507,23 +555,85 @@ fn screen_of(target: &CaptureTarget) -> Option<(u32, u32, u32)> {
 
 const SETTLE: Duration = Duration::from_secs(4);
 const SETTLE_AFTER_GAME: Duration = Duration::from_secs(20);
+/// How long another sure game has to stay in front before Hindsight lets go of the current one.
+const SWITCH: Duration = Duration::from_secs(3);
+/// How often to look for a game that runs behind other windows while none is followed.
+const SCAN_EVERY: Duration = Duration::from_secs(5);
 const TRIM_AFTER_START: Duration = Duration::from_secs(8);
 const KEEP_REPLAY: Duration = Duration::from_secs(180);
 
+/// Since when the window in front has been waiting to count, and when it will count. A sure game
+/// counts at once when nothing is followed, and after a short wait when it would replace a game.
+/// A guess (an unknown program filling the screen) waits longer.
 fn settle(
     candidate: Option<(isize, Instant)>,
     hwnd: isize,
+    certain: bool,
     playing: bool,
     now: Instant,
 ) -> (Instant, Instant) {
     let since = candidate.filter(|c| c.0 == hwnd).map_or(now, |c| c.1);
-    let wait = if playing { SETTLE_AFTER_GAME } else { SETTLE };
+    let wait = match (certain, playing) {
+        (true, false) => Duration::ZERO,
+        (true, true) => SWITCH,
+        (false, false) => SETTLE,
+        (false, true) => SETTLE_AFTER_GAME,
+    };
     (since, since + wait)
+}
+
+/// Whether the source follows the game by itself: "Active game", or "Window" with nothing pinned.
+fn follows_game(s: &Settings) -> bool {
+    match s.recording.mode {
+        CaptureMode::Auto => true,
+        CaptureMode::Window => s.recording.window.is_none(),
+        CaptureMode::Monitor => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// Stay with the game followed now (or with nothing).
+    Keep,
+    /// Follow the window in front from now on.
+    Adopt,
+    /// Follow the window in front if it is still there at the given time.
+    Wait { since: Instant, at: Instant },
+}
+
+/// What to do when `front` is the window in front while `current` is followed. Chat, browsers and
+/// other programs that are not games never take over, so a quick look at Discord keeps the game.
+fn follow(
+    current: Option<&WindowInfo>,
+    front: &WindowInfo,
+    candidate: Option<(isize, Instant)>,
+    now: Instant,
+) -> Follow {
+    if !targets::usable(front) {
+        return Follow::Keep;
+    }
+    if let Some(g) = current {
+        if g.hwnd == front.hwnd && g.app == front.app {
+            return Follow::Keep;
+        }
+        if g.pid == front.pid {
+            return Follow::Adopt;
+        }
+    }
+    let (since, at) = settle(candidate, front.hwnd, front.certain, current.is_some(), now);
+    if now < at {
+        Follow::Wait { since, at }
+    } else {
+        Follow::Adopt
+    }
 }
 
 struct Worker {
     me: Arc<Controller>,
     game: Option<WindowInfo>,
+    /// The program of the game followed last, so it wins again when it comes back.
+    last_exe: Option<String>,
+    scan_at: Option<Instant>,
     manual_wanted: bool,
     retry_at: Option<Instant>,
     failures: u32,
@@ -551,6 +661,7 @@ impl Worker {
                 .chain(self.forget_replay_at)
                 .chain(self.display_check_at)
                 .chain(self.refresh_at.map(|r| r.0))
+                .chain(self.scan_at)
                 .min()
                 .map(|t| t.saturating_duration_since(now));
             let command = match wake {
@@ -574,7 +685,11 @@ impl Worker {
                 Some(c) => self.handle(c),
                 None => {
                     let now = Instant::now();
-                    let due = self.recheck.iter().any(|t| *t <= now);
+                    let scan = self.scan_at.is_some_and(|t| t <= now);
+                    if scan {
+                        self.scan_at = None;
+                    }
+                    let due = self.recheck.iter().any(|t| *t <= now) || scan;
                     self.recheck.retain(|t| *t > now);
                     if due {
                         self.follow_foreground();
@@ -636,7 +751,7 @@ impl Worker {
             }
             Command::Foreground => {
                 self.update_focus();
-                if self.mode() == CaptureMode::Auto {
+                if self.follows_game() {
                     let now = Instant::now();
                     self.recheck =
                         vec![now + Duration::from_millis(1500), now + Duration::from_secs(5)];
@@ -675,6 +790,10 @@ impl Worker {
         self.me.settings.lock().recording.mode
     }
 
+    fn follows_game(&self) -> bool {
+        follows_game(&self.me.settings.lock())
+    }
+
     fn session_id(&self) -> Option<u64> {
         self.me.shared.lock().session.as_ref().map(|s| s.id)
     }
@@ -686,31 +805,55 @@ impl Worker {
     fn follow_foreground(&mut self) {
         if let Some(g) = &self.game {
             if !targets::window_alive(g.hwnd) {
+                let pid = g.pid;
                 self.game = None;
+                if let Some(w) = Self::same_game(pid) {
+                    log::info!("{} opened a new window", w.app);
+                    self.game = Some(w);
+                }
             }
         }
-        if self.mode() != CaptureMode::Auto {
+        if !self.follows_game() {
+            self.scan_at = None;
             return;
         }
         let candidate = self.candidate.take();
-        let Some(w) = targets::foreground() else {
-            return;
-        };
-        let usable = w.is_game && !w.minimized && w.width >= 320 && w.height >= 240;
-        let same = self.game.as_ref().is_some_and(|g| g.hwnd == w.hwnd);
-        if !usable || (same && self.game.as_ref().is_some_and(|g| g.app == w.app)) {
-            return;
-        }
-        if !w.certain {
-            let (since, adopt_at) = settle(candidate, w.hwnd, self.game.is_some(), Instant::now());
-            if Instant::now() < adopt_at {
+        let now = Instant::now();
+        let front = targets::foreground();
+        let verdict = front
+            .as_ref()
+            .map_or(Follow::Keep, |w| follow(self.game.as_ref(), w, candidate, now));
+        match (verdict, front) {
+            (Follow::Adopt, Some(w)) => self.adopt(w),
+            (Follow::Wait { since, at }, Some(w)) => {
                 self.candidate = Some((w.hwnd, since));
-                self.recheck.push(adopt_at + Duration::from_millis(50));
-                return;
+                self.recheck.push(at + Duration::from_millis(50));
             }
+            _ if self.game.is_none() => {
+                let all = targets::windows();
+                if let Some(w) = targets::running_game(&all, self.last_exe.as_deref()) {
+                    self.adopt(w.clone());
+                }
+            }
+            _ => {}
         }
-        log::info!("game detected: {} ({})", w.app, w.exe);
+        self.scan_at = self.game.is_none().then(|| now + SCAN_EVERY);
+    }
+
+    fn adopt(&mut self, w: WindowInfo) {
+        if self.game.as_ref().is_none_or(|g| g.pid != w.pid) {
+            log::info!("game detected: {} ({})", w.app, w.exe);
+        }
+        self.last_exe = Some(w.exe.clone());
         self.game = Some(w);
+    }
+
+    /// Another window of the same game process, for games that close their window and open a new
+    /// one, for example when they switch between fullscreen and a window.
+    fn same_game(pid: u32) -> Option<WindowInfo> {
+        targets::windows()
+            .into_iter()
+            .find(|w| w.pid == pid && targets::usable(w))
     }
 
     fn desired(&self) -> Result<Option<Desired>, String> {
@@ -729,23 +872,23 @@ impl Worker {
                 name: m.name,
                 game: fg.as_ref().map(|w| w.app.clone()),
                 pid: fg.map(|w| w.pid).unwrap_or(0),
+                automatic: false,
             })
         };
+        let automatic = follows_game(&s);
         let window = |w: &WindowInfo| Desired {
             target: CaptureTarget::Window { hwnd: w.hwnd },
             kind: if w.is_game { "game" } else { "window" },
             name: w.app.clone(),
             game: Some(w.app.clone()),
             pid: w.pid,
+            automatic,
         };
-        match s.recording.mode {
-            CaptureMode::Monitor => monitor(s.recording.monitor.as_deref())
+        match (s.recording.mode, &s.recording.window) {
+            (CaptureMode::Monitor, _) => monitor(s.recording.monitor.as_deref())
                 .map(Some)
                 .ok_or_else(|| "No monitor is connected.".into()),
-            CaptureMode::Window => {
-                let Some(choice) = &s.recording.window else {
-                    return Err("Choose which window to capture in Settings.".into());
-                };
+            (CaptureMode::Window, Some(choice)) => {
                 let all = targets::windows();
                 let found = all
                     .iter()
@@ -756,7 +899,7 @@ impl Worker {
                     None => Err(format!("Waiting for {} to open.", choice.title)),
                 }
             }
-            CaptureMode::Auto => match &self.game {
+            (CaptureMode::Auto, _) | (CaptureMode::Window, None) => match &self.game {
                 Some(g) => Ok(Some(window(g))),
                 None if self.manual_wanted => Ok(monitor(s.recording.monitor.as_deref())),
                 None => Ok(None),
@@ -843,6 +986,12 @@ impl Worker {
                             log::info!("now playing {} on {}", d.game.as_deref().unwrap_or(""), d.name);
                             self.me.publish();
                         }
+                        if c.desired.automatic != d.automatic {
+                            if let Some(x) = self.me.shared.lock().session.as_mut() {
+                                x.desired.automatic = d.automatic;
+                            }
+                            self.me.publish();
+                        }
                         c.recorder.set_grade(grade_for(&s, d.game.as_deref()));
                         return;
                     }
@@ -887,6 +1036,7 @@ impl Worker {
                 recorder.set_mic_muted(self.me.mic_muted.load(Relaxed));
                 recorder.set_app_gains(crate::appaudio::recording_gains(s));
                 recorder.set_overlay(self.me.overlay.lock().clone());
+                recorder.set_picture(self.me.picture_overlay(s));
                 log::info!(
                     "capturing {} with {} at {}x{}@{}",
                     d.name,
@@ -1144,7 +1294,8 @@ impl Worker {
         match event {
             EngineEvent::TargetLost => {
                 log::info!("{} closed", s.desired.name);
-                self.game = None;
+                let pid = self.game.take().map(|g| g.pid);
+                self.game = pid.and_then(Self::same_game);
                 self.end_session();
                 self.follow_foreground();
                 self.reconcile();
@@ -1260,10 +1411,82 @@ mod tests {
     fn fullscreen_programs_have_to_stay_before_they_count() {
         let t = Instant::now();
         let s = Duration::from_secs;
-        assert_eq!(settle(None, 1, false, t), (t, t + SETTLE));
-        assert_eq!(settle(Some((1, t)), 1, false, t + s(3)), (t, t + SETTLE));
-        assert_eq!(settle(Some((1, t)), 2, false, t + s(3)).0, t + s(3));
-        let (_, adopt_at) = settle(Some((1, t)), 1, true, t + s(10));
+        assert_eq!(settle(None, 1, false, false, t), (t, t + SETTLE));
+        assert_eq!(settle(Some((1, t)), 1, false, false, t + s(3)), (t, t + SETTLE));
+        assert_eq!(settle(Some((1, t)), 2, false, false, t + s(3)).0, t + s(3));
+        let (_, adopt_at) = settle(Some((1, t)), 1, false, true, t + s(10));
         assert!(adopt_at > t + s(15));
+    }
+
+    fn win(hwnd: isize, pid: u32, exe: &str, certain: bool) -> WindowInfo {
+        let game = !exe.eq_ignore_ascii_case("discord.exe");
+        WindowInfo {
+            hwnd,
+            title: exe.into(),
+            app: exe.trim_end_matches(".exe").into(),
+            exe: exe.into(),
+            pid,
+            width: 2560,
+            height: 1440,
+            fullscreen: game,
+            minimized: false,
+            is_game: game,
+            certain,
+        }
+    }
+
+    #[test]
+    fn a_known_game_is_followed_as_soon_as_it_is_in_front() {
+        let t = Instant::now();
+        let roblox = win(10, 100, "RobloxPlayerBeta.exe", true);
+        assert_eq!(follow(None, &roblox, None, t), Follow::Adopt);
+    }
+
+    #[test]
+    fn a_quick_look_at_discord_keeps_the_game() {
+        let t = Instant::now();
+        let roblox = win(10, 100, "RobloxPlayerBeta.exe", true);
+        let discord = win(20, 200, "Discord.exe", false);
+        assert_eq!(follow(Some(&roblox), &discord, None, t), Follow::Keep);
+        assert_eq!(follow(Some(&roblox), &roblox, None, t), Follow::Keep);
+    }
+
+    #[test]
+    fn another_game_takes_over_only_when_it_stays_in_front() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let roblox = win(10, 100, "RobloxPlayerBeta.exe", true);
+        let fortnite = win(30, 300, "FortniteClient-Win64-Shipping.exe", true);
+        let Follow::Wait { since, at } = follow(Some(&roblox), &fortnite, None, t) else {
+            panic!("switched at once");
+        };
+        assert_eq!((since, at), (t, t + SWITCH));
+        assert_eq!(follow(Some(&roblox), &fortnite, Some((30, since)), t + s(1)), Follow::Wait { since, at });
+        assert_eq!(follow(Some(&roblox), &fortnite, Some((30, since)), at), Follow::Adopt);
+        // Back in the first game before the wait is over: nothing changes.
+        assert_eq!(follow(Some(&roblox), &roblox, Some((30, since)), t + s(2)), Follow::Keep);
+    }
+
+    #[test]
+    fn a_new_window_of_the_same_game_is_followed_at_once() {
+        let t = Instant::now();
+        let old = win(10, 100, "RobloxPlayerBeta.exe", true);
+        let new = win(11, 100, "RobloxPlayerBeta.exe", true);
+        assert_eq!(follow(Some(&old), &new, None, t), Follow::Adopt);
+    }
+
+    #[test]
+    fn window_mode_with_nothing_pinned_follows_the_game() {
+        let mut s = Settings::default();
+        assert!(follows_game(&s));
+        s.recording.mode = CaptureMode::Window;
+        assert!(follows_game(&s));
+        s.recording.window = Some(hindsight_store::settings::WindowChoice {
+            exe: "RobloxPlayerBeta.exe".into(),
+            title: "Roblox".into(),
+        });
+        assert!(!follows_game(&s));
+        s.recording.mode = CaptureMode::Monitor;
+        assert!(!follows_game(&s));
     }
 }

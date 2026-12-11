@@ -1,18 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Music2 } from "lucide-react";
+import { Check, Music2 } from "lucide-react";
 import { ColorPicker } from "@/components/ui/color";
 import { Segmented, Slider } from "@/components/ui/form";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { NowPlaying } from "@/lib/types";
+import { NowPlayingScene } from "./NowPlayingScene";
 import { Group, Row, Toggle, useSettings } from "./parts";
 
-const STYLES: { value: NowPlaying["style"]; label: string }[] = [
-  { value: "notch", label: "Notch" },
-  { value: "card", label: "Glass card" },
-  { value: "pill", label: "Island" },
+const STYLES: { value: NowPlaying["style"]; label: string; note: string }[] = [
+  { value: "notch", label: "Notch", note: "Hangs from the top edge." },
+  { value: "card", label: "Glass card", note: "See-through, album-tinted glass." },
+  { value: "pill", label: "Island", note: "A compact black pill." },
 ];
+
+/** The styles that open into a player when hovered on screen. */
+const HOVERS: NowPlaying["style"][] = ["pill", "notch", "card"];
 
 const POSITIONS: { value: NowPlaying["position"]; label: string }[] = [
   { value: "top-left", label: "Top left" },
@@ -31,7 +35,8 @@ function usePreview(config: NowPlaying) {
   });
 }
 
-function StyleTile({ config, value, label, chosen, onPick }: { config: NowPlaying; value: NowPlaying["style"]; label: string; chosen: boolean; onPick: () => void }) {
+/** Card: Kyrie. One style choice: the real overlay on the calm scene, its name and one line. */
+function StyleTile({ config, value, label, note, chosen, onPick }: { config: NowPlaying; value: NowPlaying["style"]; label: string; note: string; chosen: boolean; onPick: () => void }) {
   const { data } = usePreview({ ...config, style: value, size: "medium" });
   return (
     <button
@@ -40,17 +45,33 @@ function StyleTile({ config, value, label, chosen, onPick }: { config: NowPlayin
       aria-checked={chosen}
       onClick={onPick}
       className={cn(
-        "flex flex-col overflow-hidden rounded-lg border text-left transition-colors",
-        chosen ? "border-accent-fg" : "border-line hover:border-line-strong",
+        "group relative flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-card text-left transition-[border-color,box-shadow,background-color] duration-150",
+        chosen ? "border-accent-fg ring-2 ring-accent-fg/35" : "border-line hover:border-line-strong hover:bg-hover",
       )}
     >
-      <span className="grid h-24 place-items-center bg-[linear-gradient(135deg,#1b2a4a,#4a2350_60%,#2a1b3d)] px-3">
-        {data && <img src={`data:image/png;base64,${data.image}`} alt="" className="max-h-20 max-w-full object-contain" draggable={false} />}
+      <span className="relative grid aspect-[16/7] place-items-center overflow-hidden px-4">
+        <NowPlayingScene top hud={false} className="transition-transform duration-300 ease-out group-hover:scale-[1.03] motion-reduce:transition-none" />
+        {data && <img src={`data:image/png;base64,${data.image}`} alt="" className="relative max-h-[78%] max-w-full object-contain" draggable={false} />}
+        {chosen && (
+          <span className="accent-fill absolute top-2 right-2 grid size-5 place-items-center rounded-full">
+            <Check className="size-3.5" strokeWidth={3} />
+          </span>
+        )}
       </span>
-      <span className="block px-2.5 py-1.5 text-sm">{label}</span>
+      <span className="flex min-w-0 flex-col gap-0.5 border-t border-line px-3 py-2.5">
+        <span className="text-sm font-medium text-ink">{label}</span>
+        <span className="truncate text-xs text-dim">{note}</span>
+      </span>
     </button>
   );
 }
+
+/**
+ * Card: Kyrie. The screen the stage stands for, in points: a 1080p screen at 150% scaling, a
+ * common laptop setup. A smaller screen than full 1920 points shows the overlay larger and
+ * sharper, while the drag still maps to the same spots on any real screen.
+ */
+const VIEW = { width: 1280, height: 720 };
 
 type Spot = { left: number; top: number };
 
@@ -69,8 +90,8 @@ function Stage({ config, disabled, onPlace }: { config: NowPlaying; disabled: bo
   const grab = useRef<{ dx: number; dy: number } | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number; snapped: boolean } | null>(null);
   const notch = config.style === "notch";
-  const cw = data ? data.width / 2 / 1920 : 0;
-  const ch = data ? data.height / 2 / 1080 : 0;
+  const cw = data ? data.width / 2 / VIEW.width : 0;
+  const ch = data ? data.height / 2 / VIEW.height : 0;
   const free = (x: number, y: number): Spot => ({ left: x * (1 - cw), top: y * (1 - ch) });
   const spot = drag ? free(drag.x, drag.y) : config.position === "custom" ? free(config.x, notch ? 0 : config.y) : presetSpot(config, cw, ch);
 
@@ -90,12 +111,9 @@ function Stage({ config, disabled, onPlace }: { config: NowPlaying; disabled: bo
     <div className="flex flex-col gap-2">
       <div
         ref={stage}
-        className="relative aspect-video w-full touch-none overflow-hidden rounded-xl ring-1 ring-line select-none"
-        style={{
-          background:
-            "radial-gradient(ellipse at 30% 70%, rgba(255,140,60,0.35), transparent 55%), radial-gradient(ellipse at 75% 30%, rgba(80,120,255,0.4), transparent 60%), linear-gradient(160deg, #10172b, #241532 55%, #0d1a22)",
-        }}
+        className="relative aspect-video w-full touch-none overflow-hidden rounded-xl bg-[#1a2436] ring-1 ring-line select-none"
       >
+        <NowPlayingScene />
         {drag?.snapped && <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-white/35" />}
         {data && (
           <img
@@ -182,13 +200,19 @@ export function NowPlayingTab() {
       </Group>
 
       <Group title="Look">
-        <Row label="Style" stacked hint={n.style === "pill" ? "Hover over it on your screen to pause, skip, or jump through the song." : undefined}>
+        <Row label="Style" stacked hint={HOVERS.includes(n.style) ? "Hover over it on your screen to pause, skip, or jump through the song." : undefined}>
           <div className="grid w-full grid-cols-3 gap-2.5" role="radiogroup" aria-label="Overlay style">
             {STYLES.map((st) => (
-              <StyleTile key={st.value} config={n} value={st.value} label={st.label} chosen={n.style === st.value} onPick={() => set({ style: st.value })} />
+              <StyleTile key={st.value} config={n} value={st.value} label={st.label} note={st.note} chosen={n.style === st.value} onPick={() => set({ style: st.value })} />
             ))}
           </div>
         </Row>
+        {n.style === "card" && (
+          <Row label="Glass transparency" hint="How much of your game shows through. Text and buttons stay readable at any setting.">
+            <Slider label="Glass transparency" min={0} max={100} step={5} value={n.glass} onChange={(v) => set({ glass: v })} className="w-48" />
+            <span className="num w-10 text-right text-sm">{n.glass}%</span>
+          </Row>
+        )}
         <Row label="Position" hint={n.position === "custom" ? "Placed by dragging it in the preview." : "Or drag it in the preview."}>
           <Segmented
             label="Position"
@@ -233,7 +257,7 @@ export function NowPlayingTab() {
         <Toggle label="Cover art" checked={n.art} onChange={(v) => set({ art: v })} />
         <Toggle
           label="Progress bar"
-          hint={n.style === "pill" ? "Shown when the island is open. Click or drag it to jump to a spot in the song." : undefined}
+          hint={HOVERS.includes(n.style) ? "Shown when it opens on hover. Click or drag it to jump to a spot in the song." : undefined}
           checked={n.progress}
           onChange={(v) => set({ progress: v })}
         />

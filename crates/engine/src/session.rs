@@ -9,7 +9,7 @@ use crate::encode::nal::{NalCodec, ParameterSets};
 use crate::encode::video::{VideoEncoder, VideoSettings};
 use crate::encode::{self, EncoderPreference, VideoCodec};
 use crate::error::{EngineError, Result};
-use crate::grade::{Grade, Grader, Overlay};
+use crate::grade::{Grade, Grader, Overlay, OverlayKey};
 use crate::mux::{self, RecordingWriter, WrittenFile};
 use crate::packet::{Packet, Payload, TrackCodec, TrackInfo};
 use crate::ring::{ReplayRing, RingInfo, Spooler};
@@ -91,7 +91,17 @@ struct CaptureControl {
     refresh: Mutex<Option<String>>,
     fault: Mutex<Option<Fault>>,
     grade: Mutex<Grade>,
+    /// The user's own picture, drawn first.
+    picture: Mutex<Option<Overlay>>,
+    /// Now playing, drawn on top.
     overlay: Mutex<Option<Overlay>>,
+}
+
+impl CaptureControl {
+    fn layers(&self) -> [Option<Overlay>; 2] {
+        let visible = |o: &Option<Overlay>| o.clone().filter(|o| o.alpha > 0.002);
+        [visible(&self.picture.lock()), visible(&self.overlay.lock())]
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -459,7 +469,7 @@ impl Recorder {
                 converter,
                 grader: None,
                 grader_failed: false,
-                applied: Look { grade: v.grade, overlay: None },
+                applied: Look { grade: v.grade, overlay: [None, None] },
                 last_frame: None,
                 encoder,
                 hub: hub.clone(),
@@ -560,6 +570,11 @@ impl Recorder {
 
     pub fn set_overlay(&self, overlay: Option<Overlay>) {
         *self.capture.overlay.lock() = overlay;
+    }
+
+    /// The user's picture, burned into every frame from now on, under the now playing card.
+    pub fn set_picture(&self, picture: Option<Overlay>) {
+        *self.capture.picture.lock() = picture;
     }
 
     pub fn set_app_gains(&self, gains: std::collections::HashMap<String, f32>) {
@@ -746,7 +761,7 @@ enum Exit {
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
     grade: Grade,
-    overlay: Option<(u64, [u32; 6])>,
+    overlay: [Option<OverlayKey>; 2],
 }
 
 struct VideoPipeline {
@@ -786,9 +801,9 @@ impl VideoPipeline {
         crop: Option<windows::Win32::Foundation::RECT>,
     ) -> windows::Win32::Graphics::Direct3D11::ID3D11Texture2D {
         let grade = *self.control.grade.lock();
-        let overlay = self.control.overlay.lock().clone().filter(|o| o.alpha > 0.002);
-        self.applied = Look { grade, overlay: overlay.as_ref().map(Overlay::key) };
-        if (grade.is_neutral() && overlay.is_none()) || self.grader_failed {
+        let layers = self.control.layers();
+        self.applied = Look { grade, overlay: layers.each_ref().map(|o| o.as_ref().map(Overlay::key)) };
+        if (grade.is_neutral() && layers.iter().all(Option::is_none)) || self.grader_failed {
             return texture.clone();
         }
         if self.grader.is_none() {
@@ -804,7 +819,7 @@ impl VideoPipeline {
         let Some(grader) = self.grader.as_mut() else {
             return texture.clone();
         };
-        match grader.apply(texture, size, crop, grade, overlay.as_ref()) {
+        match grader.apply(texture, size, crop, grade, &[layers[0].as_ref(), layers[1].as_ref()]) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("capture: color settings failed: {e}");
@@ -817,7 +832,7 @@ impl VideoPipeline {
     fn look(&self) -> Look {
         Look {
             grade: *self.control.grade.lock(),
-            overlay: self.control.overlay.lock().as_ref().filter(|o| o.alpha > 0.002).map(Overlay::key),
+            overlay: self.control.layers().each_ref().map(|o| o.as_ref().map(Overlay::key)),
         }
     }
 

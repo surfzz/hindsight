@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.2.16.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.2.27.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.2.16.exe
+Get-FileHash .\Hindsight-Setup-1.2.27.exe
 ```
 
 ## Is it safe?

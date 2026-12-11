@@ -35,6 +35,13 @@ pub struct NowPlaying {
     pub art: bool,
     pub progress: bool,
     pub browsers: bool,
+    /// How see-through the Glass card is, from 0 (nearly solid) to 100 (clearest).
+    #[serde(default = "glass_default")]
+    pub glass: u32,
+}
+
+fn glass_default() -> u32 {
+    70
 }
 
 impl Default for NowPlaying {
@@ -55,6 +62,7 @@ impl Default for NowPlaying {
             art: true,
             progress: true,
             browsers: false,
+            glass: glass_default(),
         }
     }
 }
@@ -171,6 +179,48 @@ pub struct Recording {
     pub method: String,
     pub cursor: bool,
     pub game_colors: Vec<GameColor>,
+    /// A picture of the user's own, burned into every new clip and recording.
+    pub picture: Picture,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Picture {
+    pub enabled: bool,
+    pub path: String,
+    /// "top-left", "top-right", "bottom-left", "bottom-right" or "custom".
+    pub position: String,
+    /// Used when `position` is "custom": 0 to 1 across and down the video.
+    pub x: f32,
+    pub y: f32,
+    /// Width as a percentage of the video's width.
+    pub size: f32,
+    /// 0 to 1.
+    pub opacity: f32,
+    /// Room from the edges as a percentage of the video's width.
+    pub margin: f32,
+}
+
+impl Default for Picture {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            path: String::new(),
+            position: "bottom-right".into(),
+            x: 0.5,
+            y: 0.5,
+            size: 12.0,
+            opacity: 1.0,
+            margin: 2.0,
+        }
+    }
+}
+
+impl Picture {
+    /// Whether there is anything to draw.
+    pub fn wanted(&self) -> bool {
+        self.enabled && !self.path.trim().is_empty() && self.opacity > 0.002
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -224,6 +274,7 @@ impl Default for Recording {
             method: "auto".into(),
             cursor: true,
             game_colors: Vec::new(),
+            picture: Picture::default(),
         }
     }
 }
@@ -370,6 +421,20 @@ mod tests {
         assert_eq!(s.recording.replay_seconds, 60);
         assert!(!s.audio.microphone);
         assert_eq!(s.version, 0);
+    }
+
+    #[test]
+    fn the_overlay_picture_starts_off_and_keeps_its_choices() {
+        let s: Settings = serde_json::from_str(r#"{"recording":{"fps":60}}"#).unwrap();
+        assert_eq!(s.recording.picture, Picture::default());
+        assert!(!s.recording.picture.wanted());
+        let s: Settings = serde_json::from_str(
+            r#"{"recording":{"picture":{"enabled":true,"path":"C:\\logo.png","position":"top-left","size":20}}}"#,
+        )
+        .unwrap();
+        let p = &s.recording.picture;
+        assert!(p.wanted());
+        assert_eq!((p.position.as_str(), p.size, p.opacity, p.margin), ("top-left", 20.0, 1.0, 2.0));
     }
 
     #[test]

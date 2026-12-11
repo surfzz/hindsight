@@ -53,6 +53,9 @@
   --animate-page: page 240ms var(--ease-out);
   --animate-pop: pop 380ms var(--ease-out);
   --animate-pulse-dot: pulse-dot 1.6s steps(1) infinite;
+  --animate-halo: halo 2.6s var(--ease-out) infinite;
+  --animate-ripple: ripple 2.4s var(--ease-out) infinite;
+  --animate-breathe: breathe 2.4s ease-in-out infinite alternate;
 }
 
 :root {
@@ -250,6 +253,23 @@
   --accent-soft: rgb(16 20 32 / 0.08);
   --accent-fg: #111216;
   --accent-edge: transparent;
+}
+
+/* Accents that match the surface (black on a dark theme, white on a light one): the main Home
+   button is filled with the accent's text colour instead, so it still stands out as the main action. */
+[data-accent="black"]:not([data-scheme="light"]) .hero-primary {
+  background-color: var(--accent-fg);
+  color: #0c0d0f;
+  &:hover {
+    background-color: #d6d8de;
+  }
+}
+[data-scheme="light"][data-accent="white"] .hero-primary {
+  background-color: var(--accent-fg);
+  color: #ffffff;
+  &:hover {
+    background-color: color-mix(in oklab, var(--accent-fg) 84%, #ffffff);
+  }
 }
 
 @layer base {
@@ -464,6 +484,34 @@
 @keyframes pulse-dot {
   50% {
     opacity: 0.35;
+  }
+}
+/* A calm ring that grows out of the live dot and fades. */
+@keyframes halo {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  70%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+@keyframes ripple {
+  0% {
+    transform: scale(0.94);
+    opacity: 0.6;
+  }
+  80%,
+  100% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+}
+@keyframes breathe {
+  to {
+    opacity: 0.45;
   }
 }
 

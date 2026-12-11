@@ -185,7 +185,7 @@ export function StatusMenu() {
       <button
         type="button"
         title={d.detail}
-        className="flex h-8 max-w-[max(120px,calc(50vw-368px))] items-center gap-2 rounded-full px-2.5 text-sm hover:bg-tint/6 data-[state=open]:bg-tint/6"
+        className="flex h-8 max-w-[max(120px,calc(50vw-270px))] items-center gap-2 rounded-full px-2.5 text-sm hover:bg-tint/6 data-[state=open]:bg-tint/6"
       >
         <span
           className={cn(

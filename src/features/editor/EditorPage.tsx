@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   Clapperboard,
+  Film,
   Plus,
   Redo2,
   Share,
@@ -21,7 +22,7 @@ import { DragGhost, MediaPanel } from "./panels/MediaPanel";
 import { Inspector } from "./panels/Inspector";
 import type { PreviewEngine } from "./preview/engine";
 import { Preview, stepFrame, toggleFullscreen } from "./preview/Preview";
-import { ProjectCard, ProjectCardSkeleton } from "./ProjectCard";
+import { ProjectTile, ProjectTileSkeleton } from "./ProjectCard";
 import { Timeline } from "./timeline/Timeline";
 
 export function EditorPage() {
@@ -29,43 +30,66 @@ export function EditorPage() {
   return project ? <Workspace key={project.id} /> : <ProjectList />;
 }
 
+/** The narrowest project tile; the grid fits as many columns as this allows. */
+const TILES = "grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-4";
+
 function ProjectList() {
   const { data, isPending } = useProjects();
+  const go = useApp((s) => s.go);
   const create = () =>
     void attempt("Could not create the project", () => useEditor.getState().newProject());
+  const count = data?.length ?? 0;
   return (
-    <div className="h-full overflow-y-auto px-7 pt-3 pb-6">
-      <div className="mx-auto max-w-260">
-        <div className="mb-5 flex items-center justify-between">
-          <h1 className="text-xl font-semibold">Projects</h1>
-          <Button variant="primary" icon={<Plus />} onClick={create}>
-            New project
-          </Button>
-        </div>
+    <div className="h-full overflow-y-auto px-6 pt-2 pb-8" style={{ scrollbarGutter: "stable" }}>
+      <div className="mx-auto flex max-w-420 flex-col gap-5">
+        <header className="flex flex-wrap items-end gap-x-4 gap-y-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-2xl font-semibold tracking-tight">Projects</h1>
+              {count > 0 && (
+                <span className="num rounded-sm bg-tint/7 px-1.5 text-xs leading-5 text-ink">{count}</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-sm text-dim">Trim and combine clips, then export them as one video.</p>
+          </div>
+          {count > 0 && (
+            <Button size="lg" variant="primary" icon={<Plus />} onClick={create}>
+              New project
+            </Button>
+          )}
+        </header>
         {isPending ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3">
-            {Array.from({ length: 3 }, (_, i) => (
-              <ProjectCardSkeleton key={i} />
+          <div className={TILES}>
+            {Array.from({ length: 8 }, (_, i) => (
+              <ProjectTileSkeleton key={i} />
             ))}
           </div>
-        ) : data && data.length > 0 ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-3">
-            {data.map((p) => (
-              <ProjectCard key={p.id} project={p} />
+        ) : count > 0 ? (
+          <div className={`${TILES} animate-fade`}>
+            {data?.map((p) => (
+              <ProjectTile key={p.id} project={p} />
             ))}
           </div>
         ) : (
-          <EmptyState
-            icon={<Clapperboard />}
-            title="No projects yet"
-            action={
-              <Button variant="primary" icon={<Plus />} onClick={create}>
-                New project
-              </Button>
-            }
-          >
-            Select clips in My Clips and choose Combine in editor, or start with an empty project.
-          </EmptyState>
+          <div className="rounded-xl border border-dashed border-line-strong py-10">
+            <EmptyState
+              icon={<Clapperboard />}
+              title="No projects yet"
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button icon={<Film />} onClick={() => go("clips")}>
+                    Pick clips
+                  </Button>
+                  <Button variant="primary" icon={<Plus />} onClick={create}>
+                    New project
+                  </Button>
+                </div>
+              }
+            >
+              Select clips in My Clips and choose Combine in editor, or start with an empty project and
+              add clips here.
+            </EmptyState>
+          </div>
         )}
       </div>
     </div>

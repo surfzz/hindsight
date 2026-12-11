@@ -6,7 +6,12 @@ import { ClipCard } from "./ClipCard";
 
 const GAP = 14;
 const MIN = 222;
-const CAPTION = 75;
+/** The card's border and inner padding around the thumbnail, per side. */
+const INSET = 7;
+/** Height of the text under the thumbnail, plus the bottom padding and border. */
+const CAPTION = 76;
+/** Bottom room while the floating selection bar shows: its offset and height, plus 16px. */
+const BAR_ROOM = 96;
 
 export function ClipGrid({
   clips,
@@ -26,7 +31,7 @@ export function ClipGrid({
   const inner = Math.max(0, size.width - padding * 2 - 11);
   const columns = Math.max(1, Math.floor((inner + GAP) / (MIN + GAP)));
   const width = (inner - GAP * (columns - 1)) / columns;
-  const rowHeight = Math.round((width * 9) / 16) + CAPTION;
+  const rowHeight = Math.ceil(((width - INSET * 2) * 9) / 16) + INSET + CAPTION;
   const rows = Math.ceil(clips.length / columns);
   const virtual = useVirtualizer({
     count: rows,
@@ -46,7 +51,10 @@ export function ClipGrid({
       <div ref={scroller} className="h-full overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
         <div
           className="relative"
-          style={{ height: virtual.getTotalSize() + 8, margin: `4px ${padding}px ${padding}px` }}
+          style={{
+            height: virtual.getTotalSize() + 8,
+            margin: `4px ${padding}px ${selection?.size ? BAR_ROOM : padding}px`,
+          }}
         >
           {size.width > 0 &&
             virtual.getVirtualItems().map((row) => (

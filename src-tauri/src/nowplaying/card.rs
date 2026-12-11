@@ -1,4 +1,5 @@
 use super::island::{self, lerp, Action, Frame, Part, Pose};
+use super::layout::Layout;
 use super::marquee;
 use super::media::{Art, Song};
 use windows::core::{w, Interface, Result};
@@ -43,12 +44,9 @@ impl Style {
         }
     }
 
+    /// The overlay's size off screen: in clips and the Settings preview, where it never opens.
     pub fn size(self) -> (f32, f32) {
-        match self {
-            Style::Notch => (396.0, 62.0),
-            Style::Card => (380.0, 96.0),
-            Style::Pill => island::SMALL,
-        }
+        Layout::new(self, Frame::pill()).canvas()
     }
 }
 
@@ -65,11 +63,17 @@ pub struct Opts {
     pub glow: [f32; 3],
     /// Each button icon's size: 1 at rest, a touch larger on hover, smaller while pressed.
     pub size: [f32; 3],
-    /// Seconds each island line has been in view (closed title, open title, open artist), which
-    /// sets how far a line too long for its box has slid.
-    pub marquee: [f32; 3],
+    /// Seconds each line in `lines` has been in view, which sets how far a line too long for its
+    /// box has slid. What each slot holds is up to the style.
+    pub marquee: [f32; LINES],
     /// The island's progress bar under the pointer.
     pub bar: Bar,
+    /// Card: Kyrie. How see-through the glass card's body is, from 0 (nearly solid) to 1 (clearest).
+    pub glass: f32,
+    /// Card: Kyrie. How bright the screen is behind the glass card's text and its shelf, from 0
+    /// (black) to 1 (white), so its letters get only as much shadow as they need. Clips and the
+    /// preview, whose backdrop is unknown, assume white.
+    pub backdrop: [f32; 2],
 }
 
 /// How the island's progress bar answers the pointer. Both ease between 0 and 1.
@@ -83,14 +87,21 @@ pub struct Bar {
 
 impl Opts {
     pub fn new(style: Style, art: bool, progress: bool, tint: [f32; 3]) -> Self {
-        Self { style, art, progress, tint, pose: Pose::CLOSED, frame: Frame::pill(), glow: [0.0; 3], size: [1.0; 3], marquee: [0.0; 3], bar: Bar::default() }
+        Self { style, art, progress, tint, pose: Pose::CLOSED, frame: Frame::pill(), glow: [0.0; 3], size: [1.0; 3], marquee: [0.0; LINES], bar: Bar::default(), glass: super::glass::CLEAR, backdrop: [1.0; 2] }
     }
 
+    /// The canvas: the open-size window on screen, the closed overlay elsewhere.
     pub fn size(&self) -> (f32, f32) {
-        match self.style {
-            Style::Pill => self.frame.canvas(),
-            style => style.size(),
-        }
+        self.layout().canvas()
+    }
+
+    pub fn layout(&self) -> Layout {
+        Layout::new(self.style, self.frame)
+    }
+
+    /// The pose to draw: closed whenever the overlay is not on screen.
+    pub fn shown_pose(&self) -> Pose {
+        if self.frame.screen { self.pose } else { Pose::CLOSED }
     }
 }
 
@@ -100,15 +111,15 @@ pub struct Pixels {
     pub height: u32,
 }
 
-fn c(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+pub(super) fn c(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
 
-fn v(x: f32, y: f32) -> windows_numerics::Vector2 {
+pub(super) fn v(x: f32, y: f32) -> windows_numerics::Vector2 {
     windows_numerics::Vector2 { X: x, Y: y }
 }
 
-fn rr(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
+pub(super) fn rr(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b },
         radiusX: radius,
@@ -128,13 +139,18 @@ pub fn bars(beat: f32, playing: bool) -> [f32; 5] {
     })
 }
 
-struct Painter<'a> {
-    rt: &'a ID2D1RenderTarget,
-    factory: &'a ID2D1Factory,
-    dw: &'a IDWriteFactory,
-    /// Island lines too long for their box. They are left out here and slid in afterwards.
-    sliding: [bool; 3],
+/// Draws one overlay. Each style's own drawing lives with its shape (the island's here, the notch's
+/// in notch.rs, the glass card's in glass.rs) and shares these helpers.
+pub(super) struct Painter<'a> {
+    pub(super) rt: &'a ID2D1RenderTarget,
+    pub(super) factory: &'a ID2D1Factory,
+    pub(super) dw: &'a IDWriteFactory,
+    /// Lines too long for their box. They are left out here and slid in afterwards.
+    pub(super) sliding: [bool; LINES],
 }
+
+/// How many lines an overlay can slide at once.
+pub(super) const LINES: usize = 4;
 
 /// The text format every overlay line uses.
 unsafe fn format(dw: &IDWriteFactory, size: f32, weight: i32) -> Result<IDWriteTextFormat> {
@@ -162,16 +178,16 @@ unsafe fn measure(dw: &IDWriteFactory, s: &str, size: f32, weight: i32) -> Resul
 }
 
 impl Painter<'_> {
-    unsafe fn brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1Brush> {
+    pub(super) unsafe fn brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1Brush> {
         self.rt.CreateSolidColorBrush(&color, None)?.cast()
     }
 
-    unsafe fn text(&self, s: &str, size: f32, weight: i32, rect: D2D_RECT_F, color: D2D1_COLOR_F) -> Result<()> {
+    pub(super) unsafe fn text(&self, s: &str, size: f32, weight: i32, rect: D2D_RECT_F, color: D2D1_COLOR_F) -> Result<()> {
         self.text_at(s, size, weight, rect, color, false)
     }
 
     /// Text in `rect`, ending at its right edge when `right` is set.
-    unsafe fn text_at(&self, s: &str, size: f32, weight: i32, rect: D2D_RECT_F, color: D2D1_COLOR_F, right: bool) -> Result<()> {
+    pub(super) unsafe fn text_at(&self, s: &str, size: f32, weight: i32, rect: D2D_RECT_F, color: D2D1_COLOR_F, right: bool) -> Result<()> {
         let f = format(self.dw, size, weight)?;
         if right {
             f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
@@ -192,7 +208,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    unsafe fn art(&self, art: Option<&Art>, rect: D2D_RECT_F, radius: f32, tint: [f32; 3]) -> Result<()> {
+    pub(super) unsafe fn art(&self, art: Option<&Art>, rect: D2D_RECT_F, radius: f32, tint: [f32; 3]) -> Result<()> {
         let shape = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
         if let Some(a) = art {
             let props = D2D1_BITMAP_PROPERTIES {
@@ -241,19 +257,8 @@ impl Painter<'_> {
         Ok(())
     }
 
-    unsafe fn progress(&self, l: f32, r: f32, y: f32, thick: f32, fraction: f32, tint: [f32; 3]) -> Result<()> {
-        let track = self.brush(c(1.0, 1.0, 1.0, 0.16))?;
-        self.rt.FillRoundedRectangle(&rr(l, y, r, y + thick, thick / 2.0), &track);
-        let fill = self.brush(c(tint[0], tint[1], tint[2], 1.0))?;
-        let right = l + (r - l) * fraction.clamp(0.0, 1.0);
-        if right > l + 0.5 {
-            self.rt.FillRoundedRectangle(&rr(l, y, right, y + thick, thick / 2.0), &fill);
-        }
-        Ok(())
-    }
-
     /// A filled triangle whose corners are rounded off with circular arcs of `radius`, like Apple's filled symbols.
-    unsafe fn triangle(&self, corners: [(f32, f32); 3], radius: f32, brush: &ID2D1Brush) -> Result<()> {
+    pub(super) unsafe fn triangle(&self, corners: [(f32, f32); 3], radius: f32, brush: &ID2D1Brush) -> Result<()> {
         let g = self.factory.CreatePathGeometry()?;
         let s = g.Open()?;
         for (i, (start, end, r, clockwise)) in soft_corners(corners, radius).into_iter().enumerate() {
@@ -276,7 +281,7 @@ impl Painter<'_> {
         Ok(())
     }
 
-    unsafe fn control(&self, action: Action, playing: bool, (x, y): (f32, f32), alpha: f32) -> Result<()> {
+    pub(super) unsafe fn control(&self, action: Action, playing: bool, (x, y): (f32, f32), alpha: f32) -> Result<()> {
         let b = self.brush(c(1.0, 1.0, 1.0, alpha))?;
         match action {
             Action::Toggle if playing => {
@@ -327,7 +332,7 @@ impl Painter<'_> {
 
     /// Draws with an overall opacity, and kept inside `mask` when one is given.
     /// Drawing outside `bounds` may be dropped; keeping them tight keeps this fast.
-    unsafe fn faded_in(&self, alpha: f32, bounds: D2D_RECT_F, mask: Option<ID2D1Geometry>, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+    pub(super) unsafe fn faded_in(&self, alpha: f32, bounds: D2D_RECT_F, mask: Option<ID2D1Geometry>, draw: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
         if alpha >= 0.999 && mask.is_none() {
             return draw(self);
         }
@@ -353,7 +358,7 @@ impl Painter<'_> {
         use windows_numerics::Matrix3x2 as M;
         let f = &o.frame;
         let pose = o.pose;
-        let (ox, oy) = f.origin();
+        let (ox, _) = f.origin();
         let cw = f.open_size().0;
         let inset = island::INSET;
         let shifted = |part: Part| self.rt.SetTransform(&M::translation(0.0, f.lift(pose, part)));
@@ -369,103 +374,73 @@ impl Painter<'_> {
         let shown = pose.part(Part::Progress);
         if o.progress && shown > 0.0 {
             shifted(Part::Progress);
-            let y = oy + island::PROGRESS_Y;
-            let (l0, r0) = (ox + inset, ox + cw - inset);
-            // Under the pointer the bar thickens and shows a thumb; held, the thumb grows and the times
-            // brighten as they follow it. When the player does not allow moving within the song the
-            // bar is dimmed, never lights up and has no thumb, like a dimmed button.
-            let (lit, held) = if song.can_seek { (o.bar.lit.clamp(0.0, 1.0), o.bar.held.clamp(0.0, 1.0)) } else { (0.0, 0.0) };
-            let dim = c(0.97, 0.97, 0.98, (0.55 + 0.4 * held) * shown);
-            let row = |left: f32, right: f32| D2D_RECT_F { left, top: y - 9.0, right, bottom: y + 9.0 };
-            self.text(&clock(song.position), 11.5, 500, row(l0, l0 + 36.0), dim)?;
-            let left_over = format!("-{}", clock((song.duration - song.position).max(0.0)));
-            self.text_at(&left_over, 11.5, 500, row(r0 - 50.0, r0), dim, true)?;
-            let (l, r, _) = f.bar();
-            let half = 2.0 + 1.0 * lit.max(held);
-            let (track, fill) = if song.can_seek { (0.22 + 0.06 * lit, 0.8 + 0.2 * lit.max(held)) } else { (0.12, 0.8 * DIMMED * 1.4) };
-            self.rt.FillRoundedRectangle(&rr(l, y - half, r, y + half, half), &self.brush(c(1.0, 1.0, 1.0, track * shown))?);
-            let end = l + (r - l) * fraction(song).clamp(0.0, 1.0);
-            if end > l + 0.5 {
-                self.rt.FillRoundedRectangle(&rr(l, y - half, end, y + half, half), &self.brush(c(1.0, 1.0, 1.0, fill * shown))?);
-            }
-            let thumb = 5.0 * lit.max(held) + 1.5 * held;
-            if thumb > 0.05 {
-                if held > 0.01 {
-                    let r = thumb + 5.0 * held;
-                    self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(end, y), radiusX: r, radiusY: r }, &self.brush(c(1.0, 1.0, 1.0, 0.14 * held * shown))?);
-                }
-                self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(end, y), radiusX: thumb, radiusY: thumb }, &self.brush(c(1.0, 1.0, 1.0, shown))?);
-            }
+            self.seek_row(song, o.bar, f.bar(), (ox + inset, ox + cw - inset), shown)?;
         }
         let shown = pose.part(Part::Buttons);
         if shown > 0.0 {
-            let lift = f.lift(pose, Part::Buttons);
-            for (i, action) in island::ACTIONS.into_iter().enumerate() {
-                let (bx, by) = f.button(action);
-                let glow = o.glow[i].clamp(0.0, 1.0);
-                self.rt.SetTransform(&M::translation(0.0, lift));
-                if glow > 0.002 {
-                    let r = 24.0;
-                    self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(bx, by), radiusX: r, radiusY: r }, &self.brush(c(1.0, 1.0, 1.0, glow * shown))?);
-                }
-                // The icon swells a touch on hover and dips while pressed, about its own centre.
-                let s = o.size[i].clamp(0.5, 1.5);
-                if (s - 1.0).abs() > 0.001 {
-                    self.rt.SetTransform(&(M::translation(-bx, -by) * M::scale(s, s) * M::translation(bx, by + lift)));
-                }
-                // Dimmed when the player has turned this button off, so a press that cannot work is not a surprise.
-                let shade = if song.can(action) { 1.0 } else { DIMMED };
-                self.control(action, song.playing, (bx, by), shown * shade)?;
-            }
+            self.buttons(song, o, |a| f.button(a), f.lift(pose, Part::Buttons), shown, 1.0)?;
         }
         Ok(())
     }
 
-    unsafe fn notch_shape(&self, w: f32, h: f32) -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
-        let ear = 18.0;
-        let corner = 20.0;
-        let g = self.factory.CreatePathGeometry()?;
-        let s = g.Open()?;
-        s.BeginFigure(v(0.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-        s.AddLine(v(w, 0.0));
-        s.AddArc(&D2D1_ARC_SEGMENT {
-            point: v(w - ear, ear),
-            size: D2D_SIZE_F { width: ear, height: ear },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        s.AddLine(v(w - ear, h - corner));
-        s.AddArc(&D2D1_ARC_SEGMENT {
-            point: v(w - ear - corner, h),
-            size: D2D_SIZE_F { width: corner, height: corner },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        s.AddLine(v(ear + corner, h));
-        s.AddArc(&D2D1_ARC_SEGMENT {
-            point: v(ear, h - corner),
-            size: D2D_SIZE_F { width: corner, height: corner },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        s.AddLine(v(ear, ear));
-        s.AddArc(&D2D1_ARC_SEGMENT {
-            point: v(0.0, 0.0),
-            size: D2D_SIZE_F { width: ear, height: ear },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        s.EndFigure(D2D1_FIGURE_END_CLOSED);
-        s.Close()?;
-        Ok(g)
+    /// The progress row of an open player: the bar from `l` to `r` at height `y`, the time played at
+    /// `l0` and the time left ending at `r0`. Under the pointer the bar thickens and shows a thumb;
+    /// held, the thumb grows and the times brighten as they follow it. When the player does not
+    /// allow moving within the song the bar is dimmed, never lights up and has no thumb, like a
+    /// dimmed button. Drawn with the current transform.
+    pub(super) unsafe fn seek_row(&self, song: &Song, bar: Bar, (l, r, y): (f32, f32, f32), (l0, r0): (f32, f32), shown: f32) -> Result<()> {
+        let (lit, held) = if song.can_seek { (bar.lit.clamp(0.0, 1.0), bar.held.clamp(0.0, 1.0)) } else { (0.0, 0.0) };
+        let dim = c(0.97, 0.97, 0.98, (0.55 + 0.4 * held) * shown);
+        let row = |left: f32, right: f32| D2D_RECT_F { left, top: y - 9.0, right, bottom: y + 9.0 };
+        self.text(&clock(song.position), 11.5, 500, row(l0, l0 + 36.0), dim)?;
+        let left_over = format!("-{}", clock((song.duration - song.position).max(0.0)));
+        self.text_at(&left_over, 11.5, 500, row(r0 - 50.0, r0), dim, true)?;
+        let half = 2.0 + 1.0 * lit.max(held);
+        let (track, fill) = if song.can_seek { (0.22 + 0.06 * lit, 0.8 + 0.2 * lit.max(held)) } else { (0.12, 0.8 * DIMMED * 1.4) };
+        self.rt.FillRoundedRectangle(&rr(l, y - half, r, y + half, half), &self.brush(c(1.0, 1.0, 1.0, track * shown))?);
+        let end = l + (r - l) * fraction(song).clamp(0.0, 1.0);
+        if end > l + 0.5 {
+            self.rt.FillRoundedRectangle(&rr(l, y - half, end, y + half, half), &self.brush(c(1.0, 1.0, 1.0, fill * shown))?);
+        }
+        let thumb = 5.0 * lit.max(held) + 1.5 * held;
+        if thumb > 0.05 {
+            if held > 0.01 {
+                let r = thumb + 5.0 * held;
+                self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(end, y), radiusX: r, radiusY: r }, &self.brush(c(1.0, 1.0, 1.0, 0.14 * held * shown))?);
+            }
+            self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(end, y), radiusX: thumb, radiusY: thumb }, &self.brush(c(1.0, 1.0, 1.0, shown))?);
+        }
+        Ok(())
+    }
+
+    /// Previous, play/pause and next of an open player, centred on `centre`, sitting `lift` points
+    /// below it while they settle. Each lights up on hover and swells a touch, dips while pressed,
+    /// and is dimmed when the player has turned it off. `icon` sizes the icons and their hover glow
+    /// (1 for the Island). Leaves a transform set; the caller resets it.
+    pub(super) unsafe fn buttons(&self, song: &Song, o: &Opts, centre: impl Fn(Action) -> (f32, f32), lift: f32, shown: f32, icon: f32) -> Result<()> {
+        use windows_numerics::Matrix3x2 as M;
+        for (i, action) in island::ACTIONS.into_iter().enumerate() {
+            let (bx, by) = centre(action);
+            let glow = o.glow[i].clamp(0.0, 1.0);
+            self.rt.SetTransform(&M::translation(0.0, lift));
+            if glow > 0.002 {
+                let r = 24.0 * icon;
+                self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(bx, by), radiusX: r, radiusY: r }, &self.brush(c(1.0, 1.0, 1.0, glow * shown))?);
+            }
+            // The icon swells a touch on hover and dips while pressed, about its own centre.
+            let s = o.size[i].clamp(0.5, 1.5) * icon;
+            if (s - 1.0).abs() > 0.001 {
+                self.rt.SetTransform(&(M::translation(-bx, -by) * M::scale(s, s) * M::translation(bx, by + lift)));
+            }
+            // Dimmed when the player has turned this button off, so a press that cannot work is not a surprise.
+            let shade = if song.can(action) { 1.0 } else { DIMMED };
+            self.control(action, song.playing, (bx, by), shown * shade)?;
+        }
+        Ok(())
     }
 }
 
-fn fraction(song: &Song) -> f32 {
+pub(super) fn fraction(song: &Song) -> f32 {
     if song.duration > 0.5 {
         (song.position / song.duration) as f32
     } else {
@@ -473,20 +448,20 @@ fn fraction(song: &Song) -> f32 {
     }
 }
 
-fn clock(seconds: f64) -> String {
+pub(super) fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// One line of island text: what it says, its box (before `lift`) and how strongly it shows.
-struct Line {
-    text: String,
-    size: f32,
-    weight: i32,
-    rect: D2D_RECT_F,
+/// One line of overlay text: what it says, its box (before `lift`) and how strongly it shows.
+pub(super) struct Line {
+    pub(super) text: String,
+    pub(super) size: f32,
+    pub(super) weight: i32,
+    pub(super) rect: D2D_RECT_F,
     /// How far the line sits below its box while the open layout settles, in points.
-    lift: f32,
-    alpha: f32,
+    pub(super) lift: f32,
+    pub(super) alpha: f32,
 }
 
 impl Line {
@@ -502,12 +477,19 @@ impl Line {
     }
 }
 
-/// The island lines that slide when too long: the closed title, then the open title and artist.
-/// A line not showing in this pose is `None`.
-fn island_lines(song: &Song, o: &Opts) -> [Option<Line>; 3] {
-    if o.style != Style::Pill {
-        return [None, None, None];
+/// The lines that slide when too long for their box, in slots of the style's choosing. A line not
+/// showing in this pose is `None`; a style with nothing to slide gives all `None`.
+fn lines(song: &Song, o: &Opts) -> [Option<Line>; LINES] {
+    match o.style {
+        Style::Pill => island_lines(song, o),
+        Style::Notch => super::notch::lines(song, o),
+        // Card: Kyrie
+        Style::Card => super::glass::lines(song, o),
     }
+}
+
+/// The island's sliding lines: the closed title, then the open title and artist.
+fn island_lines(song: &Song, o: &Opts) -> [Option<Line>; LINES] {
     let f = &o.frame;
     let pose = if f.screen { o.pose } else { Pose::CLOSED };
     let p = f.closed();
@@ -519,7 +501,7 @@ fn island_lines(song: &Song, o: &Opts) -> [Option<Line>; 3] {
     });
     let shown = if f.screen && pose.reveal > 0.0 { pose.part(Part::Text) } else { 0.0 };
     if shown <= 0.0 {
-        return [title, None, None];
+        return [title, None, None, None];
     }
     let (ox, oy) = f.origin();
     let cw = f.open_size().0;
@@ -547,6 +529,7 @@ fn island_lines(song: &Song, o: &Opts) -> [Option<Line>; 3] {
             lift,
             alpha: 0.55 * shown,
         }),
+        None,
     ]
 }
 
@@ -573,19 +556,34 @@ struct Strip {
 
 /// Lays a sliding line into the frame: its two copies at this moment of the slide, blended
 /// between sub-pixel positions, faded at the box's edges and kept inside `clip`.
+/// Card: Kyrie. A `lead` above 0 lets the letters slide that many points past the box's left
+/// edge, into the free room before it, fading out over the same span as the right edge; so the first letter
+/// is never cut while the slide starts. At 0 the line fades inside its box as before.
 #[allow(clippy::too_many_arguments)]
-fn draw_line(data: &mut [u8], width: usize, height: usize, strip: &Strip, line: &Line, t: f32, scale: f32, clip: (f32, f32, f32, f32)) {
+fn draw_line(data: &mut [u8], width: usize, height: usize, strip: &Strip, line: &Line, t: f32, scale: f32, clip: (f32, f32, f32, f32), lead: f32) {
     if line.alpha <= 0.0 || strip.w == 0 || strip.h == 0 {
         return;
     }
     let shift = marquee::offset(t, strip.width);
     let fade = line.fade();
-    let left = marquee::left_fade(shift, strip.width, fade);
+    let left = marquee::left_fade(shift, strip.width, if lead > 0.0 { lead } else { fade });
     let r = line.rect;
+    // Card: Kyrie. How visible a column is, `at` points from the frame's left.
+    let seen = |at: f32| -> f32 {
+        if lead <= 0.0 {
+            return marquee::edge(at - r.left, r.right - at, fade, left);
+        }
+        let (from_left, from_right) = (at - (r.left - lead), r.right - at);
+        if from_left < 0.0 || from_right < 0.0 {
+            return 0.0;
+        }
+        let s = super::island::smoothstep;
+        s(from_right / fade) * (1.0 - left * (1.0 - s(from_left / fade)))
+    };
     let top = (r.top + line.lift) * scale;
     let ty = top.floor();
     let fy = top - ty;
-    let x0 = (r.left * scale).floor().max(clip.0 * scale).max(0.0) as usize;
+    let x0 = ((r.left - lead) * scale).floor().max(clip.0 * scale).max(0.0) as usize;
     let x1 = (r.right * scale).ceil().min(clip.2 * scale).min(width as f32).max(0.0) as usize;
     let y0 = ty.max((clip.1 * scale).floor()).max(0.0) as usize;
     let y1 = (ty + strip.h as f32 + 1.0).min((clip.3 * scale).ceil()).min(height as f32).max(0.0) as usize;
@@ -597,26 +595,27 @@ fn draw_line(data: &mut [u8], width: usize, height: usize, strip: &Strip, line: 
         let p = phase.floor().min((PHASES - 1) as f32);
         (whole as i64, p as usize, phase - p)
     });
-    let get = |phase: usize, row: i64, j: i64| -> f32 {
-        if row < 0 || row >= strip.h as i64 || j < 0 || j >= strip.w as i64 {
+    let get = |planes: &[Vec<u8>], rows: usize, phase: usize, row: i64, j: i64| -> f32 {
+        if row < 0 || row >= rows as i64 || j < 0 || j >= strip.w as i64 {
             return 0.0;
         }
-        strip.phases[phase][row as usize * strip.w + j as usize] as f32
+        planes[phase][row as usize * strip.w + j as usize] as f32
     };
-    let sample = |row: i64, x: i64| -> f32 {
+    let sample_of = |planes: &[Vec<u8>], rows: usize, row: i64, x: i64| -> f32 {
         let mut v = 0.0;
         for (whole, p, w) in copies {
             let j = x - whole;
             // One past the last phase is the first one a whole pixel further right.
-            let next = if p + 1 < PHASES { get(p + 1, row, j) } else { get(0, row, j - 1) };
-            v += get(p, row, j) * (1.0 - w) + next * w;
+            let next = if p + 1 < PHASES { get(planes, rows, p + 1, row, j) } else { get(planes, rows, 0, row, j - 1) };
+            v += get(planes, rows, p, row, j) * (1.0 - w) + next * w;
         }
         (v / 255.0).min(1.0)
     };
+    let sample = |row: i64, x: i64| sample_of(&strip.phases, strip.h, row, x);
     let color = [0.98 * 255.0, 0.97 * 255.0, 0.97 * 255.0];
     for x in x0..x1 {
         let at = (x as f32 + 0.5) / scale;
-        let e = marquee::edge(at - r.left, r.right - at, fade, left) * line.alpha;
+        let e = seen(at) * line.alpha;
         if e <= 0.0 {
             continue;
         }
@@ -636,23 +635,29 @@ fn draw_line(data: &mut [u8], width: usize, height: usize, strip: &Strip, line: 
     }
 }
 
-struct BarSpot {
-    x: f32,
-    cy: f32,
-    height: f32,
-    count: usize,
-    width: f32,
-    tint: [f32; 3],
-    alpha: f32,
+pub(super) struct BarSpot {
+    pub(super) x: f32,
+    pub(super) cy: f32,
+    pub(super) height: f32,
+    pub(super) count: usize,
+    pub(super) width: f32,
+    pub(super) tint: [f32; 3],
+    pub(super) alpha: f32,
     /// Bars are only drawn inside this area (left, top, right, bottom).
-    clip: Option<(f32, f32, f32, f32)>,
+    pub(super) clip: Option<(f32, f32, f32, f32)>,
 }
 
-/// Where the equalizer goes. The island has two, its closed and its open one, crossfading.
-fn bar_spots(o: &Opts) -> Vec<BarSpot> {
-    if o.style != Style::Pill {
-        return vec![bar_spot(o)];
+/// Where the equalizer goes. A style that opens has two, its closed and its open one, crossfading.
+fn spots(o: &Opts) -> Vec<BarSpot> {
+    match o.style {
+        Style::Pill => island_spots(o),
+        Style::Notch => super::notch::spots(o),
+        // Card: Kyrie
+        Style::Card => super::glass::bar_spots(o),
     }
+}
+
+fn island_spots(o: &Opts) -> Vec<BarSpot> {
     let t = o.tint;
     let f = &o.frame;
     let pose = if f.screen { o.pose } else { Pose::CLOSED };
@@ -672,30 +677,10 @@ fn bar_spots(o: &Opts) -> Vec<BarSpot> {
     .collect()
 }
 
-fn bar_spot(o: &Opts) -> BarSpot {
-    let (w, h) = o.size();
-    let t = o.tint;
-    match o.style {
-        Style::Notch => BarSpot { x: w - 18.0 - 36.0, cy: 28.0, height: 20.0, count: 4, width: 3.0, tint: t, alpha: 1.0, clip: None },
-        Style::Card => BarSpot {
-            x: w - 48.0,
-            cy: h / 2.0 - 6.0,
-            height: 30.0,
-            count: 5,
-            width: 3.5,
-            tint: [t[0] * 0.4 + 0.6, t[1] * 0.4 + 0.6, t[2] * 0.4 + 0.6],
-            alpha: 1.0,
-            clip: None,
-        },
-        Style::Pill => {
-            let p = o.frame.closed();
-            BarSpot { x: p.r - 31.0, cy: (p.t + p.b) / 2.0, height: 16.0, count: 4, width: 2.5, tint: t, alpha: 1.0, clip: None }
-        }
-    }
-}
-
+/// How many bars the style's equalizer has at most, which is how many levels it needs.
 pub fn bar_count(style: Style) -> usize {
-    bar_spot(&Opts::new(style, false, false, [0.0; 3])).count
+    let o = Opts { pose: Pose::OPEN, frame: Frame { screen: true, ..Frame::pill() }, ..Opts::new(style, false, false, [0.0; 3]) };
+    spots(&Opts::new(style, false, false, [0.0; 3])).into_iter().chain(spots(&o)).map(|s| s.count).max().unwrap_or(4)
 }
 
 fn draw_bars(data: &mut [u8], width: usize, height: usize, spot: &BarSpot, levels: [f32; 5], scale: f32) {
@@ -737,54 +722,10 @@ fn draw_bars(data: &mut [u8], width: usize, height: usize, spot: &BarSpot, level
 }
 
 unsafe fn paint(p: &Painter, song: &Song, art: Option<&Art>, o: &Opts) -> Result<()> {
-    let (w, h) = o.style.size();
-    let t = o.tint;
-    let white = c(0.97, 0.97, 0.98, 1.0);
-    let dim = c(0.97, 0.97, 0.98, 0.62);
-    let artist = if song.artist.trim().is_empty() { song.app.clone() } else { song.artist.clone() };
     match o.style {
-        Style::Notch => {
-            let shape = p.notch_shape(w, h)?;
-            p.rt.FillGeometry(&shape, &p.brush(c(0.043, 0.047, 0.055, 0.96))?, None);
-            let mut x = 18.0 + 12.0;
-            if o.art {
-                p.art(art, D2D_RECT_F { left: x, top: 9.0, right: x + 40.0, bottom: 49.0 }, 9.0, t)?;
-                x += 52.0;
-            }
-            let right = w - 18.0 - 46.0;
-            p.text(&song.title, 14.0, 600, D2D_RECT_F { left: x, top: 8.0, right, bottom: 29.0 }, white)?;
-            p.text(&artist, 12.0, 400, D2D_RECT_F { left: x, top: 28.0, right, bottom: 46.0 }, dim)?;
-            if o.progress {
-                p.progress(x, w - 18.0 - 16.0, h - 9.0, 2.5, fraction(song), t)?;
-            }
-        }
-        Style::Card => {
-            let body = rr(0.5, 0.5, w - 0.5, h - 0.5, 20.0);
-            let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: c(t[0] * 0.42, t[1] * 0.42, t[2] * 0.42, 0.9) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: c(0.05, 0.055, 0.07, 0.86) },
-            ];
-            let coll = p.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-            let g = p.rt.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v(0.0, 0.0), endPoint: v(w, h) },
-                None,
-                &coll,
-            )?;
-            let gb: ID2D1Brush = g.cast()?;
-            p.rt.FillRoundedRectangle(&body, &gb);
-            p.rt.DrawRoundedRectangle(&body, &p.brush(c(1.0, 1.0, 1.0, 0.14))?, 1.0, None);
-            let mut x = 12.0;
-            if o.art {
-                p.art(art, D2D_RECT_F { left: 12.0, top: 12.0, right: 84.0, bottom: 84.0 }, 14.0, t)?;
-                x = 100.0;
-            }
-            let right = w - 60.0;
-            p.text(&song.title, 17.0, 650, D2D_RECT_F { left: x, top: 14.0, right, bottom: 40.0 }, white)?;
-            p.text(&artist.to_uppercase(), 11.5, 500, D2D_RECT_F { left: x, top: 40.0, right, bottom: 58.0 }, c(t[0] * 0.5 + 0.5, t[1] * 0.5 + 0.5, t[2] * 0.5 + 0.5, 0.85))?;
-            if o.progress {
-                p.progress(x, w - 24.0, h - 24.0, 4.0, fraction(song), [t[0] * 0.5 + 0.5, t[1] * 0.5 + 0.5, t[2] * 0.5 + 0.5])?;
-            }
-        }
+        Style::Notch => p.notch(song, art, o)?,
+        // Card: Kyrie
+        Style::Card => super::glass::paint(p, song, art, o)?,
         Style::Pill => p.island(song, art, o)?,
     }
     Ok(())
@@ -854,7 +795,7 @@ pub struct Renderer {
     target: ID2D1DCRenderTarget,
     canvas: Option<Canvas>,
     /// The last frame without its moving parts, the key it was drawn for and which lines slide.
-    base: Option<(String, [bool; 3], Vec<u8>)>,
+    base: Option<(String, [bool; LINES], Vec<u8>)>,
     strips: Vec<Strip>,
 }
 
@@ -893,7 +834,7 @@ impl Renderer {
             self.canvas = Some(Canvas::new(width, height)?);
         }
         // Lines too long for their box are measured and drawn once, then slid in below.
-        let lines = island_lines(song, o);
+        let lines = lines(song, o);
         let artist = if song.artist.trim().is_empty() { &song.app } else { &song.artist };
         self.strips.retain(|s| s.text == song.title || s.text == *artist);
         let strips = lines.each_ref().map(|line| line.as_ref().and_then(|l| self.strip(l, scale)).filter(|&i| self.strips[i].sliding));
@@ -925,15 +866,16 @@ impl Renderer {
         }
         let mut data = self.base.as_ref()?.2.clone();
         if sliding.iter().any(|s| *s) {
-            let pose = if o.frame.screen { o.pose } else { Pose::CLOSED };
-            let s = o.frame.shape(pose);
+            let s = o.layout().shape(o.shown_pose());
+            // Card: Kyrie. The glass card shades its letters so they read over a bright backdrop.
+            let lead = if o.style == Style::Card { super::glass::SLIDE_LEAD } else { 0.0 };
             for (i, line) in lines.iter().enumerate() {
                 if let (Some(line), Some(k)) = (line, strips[i]) {
-                    draw_line(&mut data, width as usize, height as usize, &self.strips[k], line, o.marquee[i], scale, (s.l, s.t, s.r, s.b));
+                    draw_line(&mut data, width as usize, height as usize, &self.strips[k], line, o.marquee[i], scale, (s.l, s.t, s.r, s.b), lead);
                 }
             }
         }
-        for spot in bar_spots(o) {
+        for spot in spots(o) {
             draw_bars(&mut data, width as usize, height as usize, &spot, levels, scale);
         }
         Some(Pixels { data, width: width as u32, height: height as u32 })
@@ -944,7 +886,7 @@ impl Renderer {
     /// Whether a line on show is sliding right now, so the overlay has to be redrawn. A line at
     /// rest, or one that fits, needs nothing.
     pub fn scrolling(&self, song: &Song, o: &Opts, scale: f32) -> bool {
-        island_lines(song, o).iter().enumerate().any(|(i, line)| {
+        lines(song, o).iter().enumerate().any(|(i, line)| {
             line.as_ref().is_some_and(|l| {
                 let key = l.key(scale);
                 l.alpha > 0.0 && self.strips.iter().any(|s| s.key == key && s.sliding && marquee::gliding(o.marquee[i], s.width))
@@ -969,7 +911,7 @@ impl Renderer {
                     self.target.BindDC(canvas.dc, &RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }).ok()?;
                     self.target.SetDpi(96.0 * scale, 96.0 * scale);
                     let rt: ID2D1RenderTarget = self.target.cast().ok()?;
-                    let painter = Painter { rt: &rt, factory: &self.factory, dw: &self.dw, sliding: [false; 3] };
+                    let painter = Painter { rt: &rt, factory: &self.factory, dw: &self.dw, sliding: [false; LINES] };
                     rt.BeginDraw();
                     rt.Clear(Some(&c(0.0, 0.0, 0.0, 0.0)));
                     rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -993,7 +935,7 @@ pub fn render(song: &Song, art: Option<&Art>, o: &Opts, scale: f32, beat: f32) -
 }
 
 /// How bright a button the player has turned off is drawn.
-const DIMMED: f32 = 0.28;
+pub(super) const DIMMED: f32 = 0.28;
 
 /// How round the corners of the island's control icons are, in island points.
 const PLAY_ROUND: f32 = 3.5;
@@ -1050,7 +992,9 @@ mod tests {
             let p = render(&sample(), None, &o, scale, 0.4).unwrap();
             let (w, h) = style.size();
             assert_eq!((p.width, p.height), ((w * scale).ceil() as u32, (h * scale).ceil() as u32));
-            let opaque = p.data.chunks_exact(4).filter(|px| px[3] > 200).count();
+            // Card: Kyrie. The glass card is see-through by design, so for it "drawn" means visible.
+            let solid = if style == Style::Card { 40 } else { 200 };
+            let opaque = p.data.chunks_exact(4).filter(|px| px[3] > solid).count();
             let clear = p.data.chunks_exact(4).filter(|px| px[3] == 0).count();
             assert!(opaque > (p.width * p.height / 3) as usize, "{style:?} drew too little");
             if style != Style::Card {
@@ -1248,7 +1192,7 @@ mod tests {
     fn a_long_title_rests_readable_then_slides_with_soft_edges() {
         let scale = 2.0;
         let mut r = Renderer::new().unwrap();
-        let at = |t: f32| Opts { marquee: [t, 0.0, 0.0], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
+        let at = |t: f32| Opts { marquee: [t, 0.0, 0.0, 0.0], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
         let frame = |r: &mut Renderer, song: &Song, t: f32| r.render("k", song, None, &at(t), scale, bars(0.0, false)).unwrap();
         // The closed title's box.
         let bx = (43.0, 8.0, 220.0, 32.0);
@@ -1289,7 +1233,7 @@ mod tests {
     fn the_open_title_and_artist_slide_on_their_own_and_other_styles_are_unchanged() {
         let scale = 1.5;
         let frame = Frame { screen: true, progress: true, align: 0.5, up: false };
-        let at = |t: f32| Opts { pose: Pose::OPEN, frame, marquee: [0.0, t, t], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
+        let at = |t: f32| Opts { pose: Pose::OPEN, frame, marquee: [0.0, t, t, 0.0], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
         let mut r = Renderer::new().unwrap();
         let song = long();
         let rest = r.render("k", &song, None, &at(0.0), scale, bars(0.0, false)).unwrap();
@@ -1305,15 +1249,13 @@ mod tests {
             assert_ne!(columns(&rest, scale, bx), columns(&moving, scale, bx), "both lines slide");
         }
         // The closed title is hidden while open, so its clock does not matter.
-        assert!(!r.scrolling(&song, &Opts { marquee: [t, 0.0, 0.0], ..at(0.0) }, scale));
-        // The notch and card keep their ellipsis and never move.
-        for style in [Style::Notch, Style::Card] {
-            let o = |t: f32| Opts { marquee: [t, t, t], ..Opts::new(style, true, true, [0.3, 0.8, 0.5]) };
-            let mut r = Renderer::new().unwrap();
-            let a = r.render("k", &song, None, &o(0.0), scale, bars(0.0, false)).unwrap();
-            assert!(!r.scrolling(&song, &o(t), scale));
-            assert_eq!(a.data, r.render("k", &song, None, &o(t), scale, bars(0.0, false)).unwrap().data);
-        }
+        assert!(!r.scrolling(&song, &Opts { marquee: [t, 0.0, 0.0, 0.0], ..at(0.0) }, scale));
+        // Card: Kyrie. The glass card slides its long title and artist too, even in a clip.
+        let o = |t: f32| Opts { marquee: [t; LINES], ..Opts::new(Style::Card, true, true, [0.3, 0.8, 0.5]) };
+        let mut r = Renderer::new().unwrap();
+        let a = r.render("k", &song, None, &o(0.0), scale, bars(0.0, false)).unwrap();
+        assert!(!r.scrolling(&song, &o(0.0), scale) && r.scrolling(&song, &o(t), scale));
+        assert_ne!(a.data, r.render("k", &song, None, &o(t), scale, bars(0.0, false)).unwrap().data);
     }
 
     #[test]
@@ -1322,7 +1264,7 @@ mod tests {
         let frame = Frame { screen: true, progress: true, align: 0.5, up: false };
         let song = long();
         for pose in [Pose::CLOSED, Pose::OPEN] {
-            let o = |t: f32| Opts { pose, frame, marquee: [t, t, t], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
+            let o = |t: f32| Opts { pose, frame, marquee: [t; LINES], ..Opts::new(Style::Pill, true, true, [0.3, 0.8, 0.5]) };
             let mut r = Renderer::new().unwrap();
             r.render("k", &song, None, &o(0.0), scale, bars(0.0, false)).unwrap();
             let start = std::time::Instant::now();

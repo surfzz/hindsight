@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { bitrate, bytes } from "@/lib/format";
 import type { Settings } from "@/lib/types";
 import { GameColors } from "./GameColors";
+import { OverlayPicture } from "./OverlayPicture";
 import { Group, Row, Toggle, useSettings } from "./parts";
 import { applyPreset, bitrateFor, PRESETS } from "./presets";
 
@@ -25,7 +26,12 @@ const MODES: {
     icon: Gamepad2,
   },
   { value: "monitor", label: "Monitor", text: "Everything on one screen.", icon: Monitor },
-  { value: "window", label: "Window", text: "One program you choose.", icon: SquareDashedMousePointer },
+  {
+    value: "window",
+    label: "Window",
+    text: "Your game by itself, or one program you pin.",
+    icon: SquareDashedMousePointer,
+  },
 ];
 
 export function RecordingTab() {
@@ -51,6 +57,12 @@ export function RecordingTab() {
   const hardware = (encoders ?? []).filter((e) => e.hardware);
   const has = (vendor: string) => hardware.some((e) => e.vendor === vendor);
   const hevc = hardware.some((e) => e.codec === "hevc");
+  const following = status?.target?.automatic ? status.target.name : null;
+  const windowHint = r.window
+    ? "Pinned. Choose Automatic to follow whichever game you play."
+    : following
+      ? `Auto: ${following}`
+      : "Auto: waiting for a game. Start one and it is picked up by itself.";
 
   return (
     <>
@@ -114,17 +126,24 @@ export function RecordingTab() {
           ))}
         </div>
         {r.mode === "window" && (
-          <Row label="Window">
+          <Row label="Window" hint={windowHint}>
             <Select
               label="Window"
               className="w-72"
-              placeholder="Choose a window"
               value={
-                sources?.windows
-                  .find((w) => w.exe === r.window?.exe && w.title === r.window?.title)
-                  ?.hwnd.toString() ?? (r.window ? "saved" : "")
+                r.window
+                  ? (sources?.windows
+                      .find((w) => w.exe === r.window?.exe && w.title === r.window?.title)
+                      ?.hwnd.toString() ?? "saved")
+                  : "auto"
               }
               onChange={(v) => {
+                if (v === "auto") {
+                  patch((d) => {
+                    d.recording.window = null;
+                  });
+                  return;
+                }
                 const w = sources?.windows.find((x) => x.hwnd.toString() === v);
                 if (w) {
                   patch((d) => {
@@ -133,6 +152,7 @@ export function RecordingTab() {
                 }
               }}
               options={[
+                { value: "auto", label: "Automatic", hint: "Follows the game you play" },
                 ...(r.window &&
                 !sources?.windows.some((w) => w.exe === r.window?.exe && w.title === r.window?.title)
                   ? [{ value: "saved", label: r.window.title, hint: "Not open right now" }]
@@ -356,6 +376,7 @@ export function RecordingTab() {
         </Row>
       </Group>
       <GameColors />
+      <OverlayPicture />
     </>
   );
 }

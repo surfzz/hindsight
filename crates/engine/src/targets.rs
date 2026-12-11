@@ -392,6 +392,7 @@ const GAME_ROOTS: &[&str] = &[
     r"\rockstar games\",
     r"\battle.net games\",
     r"\roblox\versions\",
+    r"\windowsapps\robloxcorporation.roblox",
 ];
 
 const NOT_GAMES: &[&str] = &[
@@ -403,6 +404,23 @@ const NOT_GAMES: &[&str] = &[
     "brave.exe",
     "vivaldi.exe",
     "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "openbot.exe",
+    "steelseriesgg.exe",
+    "steelseriesggclient.exe",
+    "steelseriesengine.exe",
+    "steelseriessonar.exe",
+    "applemusic.exe",
+    "msedgewebview2.exe",
+    "wallpaperui.exe",
+    "robloxplayerlauncher.exe",
+    "bloxstrap.exe",
+    "fishstrap.exe",
+    "playnite.desktopapp.exe",
+    "playnite.fullscreenapp.exe",
+    "heroic.exe",
+    "xboxpcapp.exe",
     "spotify.exe",
     "vlc.exe",
     "mpc-hc64.exe",
@@ -580,6 +598,9 @@ pub fn app_name(path: &Path) -> String {
     }
     let full = path.to_string_lossy().to_string();
     let lower = full.to_lowercase();
+    if lower.contains(r"\windowsapps\robloxcorporation.roblox") {
+        return "Roblox".into();
+    }
     for root in GAME_ROOTS.iter().filter(|r| !r.contains("roblox")) {
         if let Some(at) = lower.find(root) {
             let rest = &full[at + root.len()..];
@@ -642,6 +663,24 @@ fn file_description(path: &Path) -> Option<String> {
         }
         None
     }
+}
+
+/// Big enough and on screen, so worth capturing when it is a game.
+pub fn usable(w: &WindowInfo) -> bool {
+    w.is_game && !w.minimized && w.width >= 320 && w.height >= 240
+}
+
+/// The game to follow when none is followed yet and the one in front is not a game, for example
+/// when Hindsight starts while the game sits behind Discord. Only sure games count here (a known
+/// game or one in a game library folder), never a guess. The game followed last wins, then one
+/// that fills its screen, then the biggest.
+pub fn running_game<'a>(all: &'a [WindowInfo], last_exe: Option<&str>) -> Option<&'a WindowInfo> {
+    all.iter()
+        .filter(|w| w.certain && usable(w))
+        .max_by_key(|w| {
+            let last = last_exe.is_some_and(|e| e.eq_ignore_ascii_case(&w.exe));
+            (last, w.fullscreen, w.width as u64 * w.height as u64)
+        })
 }
 
 pub struct ForegroundWatcher {
@@ -772,6 +811,75 @@ mod tests {
         }
         drop(watcher);
         assert!(heard.load(SeqCst) > 0);
+    }
+
+    #[test]
+    fn roblox_counts_from_every_place_it_installs_to() {
+        for p in [
+            r"C:\Users\a\AppData\Local\Roblox\Versions\version-70bb79661b974de9\RobloxPlayerBeta.exe",
+            r"C:\Users\a\AppData\Local\Bloxstrap\Versions\version-1\RobloxPlayerBeta.exe",
+            r"C:\Program Files\WindowsApps\ROBLOXCORPORATION.ROBLOX_2.650.0_x64__55nm5eh3cm0pr\Windows10Universal.exe",
+        ] {
+            assert_eq!(match_game(Path::new(p), false), GameMatch::Certain, "{p}");
+            assert_eq!(app_name(Path::new(p)), "Roblox", "{p}");
+        }
+        let launcher = r"C:\Users\a\AppData\Local\Roblox\Versions\version-1\RobloxPlayerLauncher.exe";
+        assert_eq!(match_game(Path::new(launcher), true), GameMatch::No);
+    }
+
+    #[test]
+    fn chat_browsers_launchers_and_helpers_are_never_games() {
+        for p in [
+            r"C:\Users\a\AppData\Local\Discord\app-1.0.9\Discord.exe",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            r"C:\Users\a\AppData\Local\Programs\OpenBot\OpenBot.exe",
+            r"C:\Program Files\SteelSeries\GG\SteelSeriesGGClient.exe",
+            r"C:\Users\a\AppData\Local\Epic Games\Launcher\EpicGamesLauncher.exe",
+            r"D:\Steam\steamapps\common\wallpaper_engine\ui32\wallpaperui.exe",
+        ] {
+            assert_eq!(match_game(Path::new(p), true), GameMatch::No, "{p}");
+        }
+    }
+
+    fn win(exe: &str, certain: bool, w: u32, h: u32, fullscreen: bool, minimized: bool) -> WindowInfo {
+        WindowInfo {
+            hwnd: exe.len() as isize,
+            title: exe.into(),
+            app: exe.into(),
+            exe: exe.into(),
+            pid: 1,
+            width: w,
+            height: h,
+            fullscreen,
+            minimized,
+            is_game: certain || fullscreen,
+            certain,
+        }
+    }
+
+    #[test]
+    fn a_running_game_is_found_without_being_in_front() {
+        let all = [
+            win("Discord.exe", false, 1600, 900, false, false),
+            win("RobloxPlayerBeta.exe", true, 2560, 1370, false, false),
+            win("thing.exe", false, 2560, 1440, true, false),
+        ];
+        assert_eq!(running_game(&all, None).unwrap().exe, "RobloxPlayerBeta.exe");
+        let nothing = [win("Discord.exe", false, 1600, 900, false, false)];
+        assert!(running_game(&nothing, None).is_none());
+        let hidden = [win("RobloxPlayerBeta.exe", true, 2560, 1370, false, true)];
+        assert!(running_game(&hidden, None).is_none());
+    }
+
+    #[test]
+    fn the_game_followed_last_wins_over_a_bigger_one() {
+        let all = [
+            win("FortniteClient-Win64-Shipping.exe", true, 2560, 1440, true, false),
+            win("RobloxPlayerBeta.exe", true, 1280, 720, false, false),
+        ];
+        assert_eq!(running_game(&all, None).unwrap().exe, "FortniteClient-Win64-Shipping.exe");
+        let last = Some("robloxplayerbeta.exe");
+        assert_eq!(running_game(&all, last).unwrap().exe, "RobloxPlayerBeta.exe");
     }
 
     #[test]

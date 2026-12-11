@@ -18,6 +18,8 @@ export const api = {
   devices: () =>
     invoke<{ microphones: T.AudioDevice[]; outputs: T.AudioDevice[] }>("list_devices"),
   encoders: () => invoke<T.EncoderInfo[]>("list_encoders"),
+  picturePreview: (path: string) =>
+    invoke<{ dataUrl: string; width: number; height: number }>("picture_preview", { path }),
   suspendHotkeys: (on: boolean) => invoke<void>("suspend_hotkeys", { on }),
   listenForHotkey: (on: boolean) => invoke<void>("listen_for_hotkey", { on }),
   hotkeyProblems: () => invoke<T.HotkeyProblem[]>("hotkey_problems"),

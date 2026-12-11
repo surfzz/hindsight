@@ -42,6 +42,7 @@ export function relativeDate(ms: number) {
   const ago = Date.now() - ms;
   if (ago < 60_000) return "Just now";
   if (ago < 3_600_000) return `${Math.floor(ago / 60_000)} min ago`;
+  if (ago < 6 * 3_600_000) return `${Math.floor(ago / 3_600_000)} h ago`;
   if (ms >= start) return `Today ${time}`;
   if (ms >= start - day) return `Yesterday ${time}`;
   if (ms >= start - 6 * day) return `${d.toLocaleDateString(undefined, { weekday: "long" })} ${time}`;

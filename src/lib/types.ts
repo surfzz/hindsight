@@ -31,7 +31,13 @@ export interface Status {
   state: CaptureState;
   backgroundCapture: boolean;
   replaySeconds: number;
-  target: { kind: "game" | "window" | "monitor"; name: string; game: string | null } | null;
+  target: {
+    kind: "game" | "window" | "monitor";
+    name: string;
+    game: string | null;
+    /** Picked by Hindsight because the source follows the game. */
+    automatic: boolean;
+  } | null;
   message: string | null;
   session: SessionInfo | null;
   recording: RecordingStatus | null;
@@ -262,6 +268,7 @@ export interface Settings {
     method: "auto" | "wgc" | "dda";
     cursor: boolean;
     gameColors: GameColor[];
+    picture: OverlayPicture;
   };
   audio: {
     desktop: boolean;
@@ -308,6 +315,8 @@ export interface NowPlaying {
   art: boolean;
   progress: boolean;
   browsers: boolean;
+  /** How see-through the Glass card is, from 0 (nearly solid) to 100 (clearest). */
+  glass: number;
 }
 
 export interface NowPlayingPreview {
@@ -315,6 +324,19 @@ export interface NowPlayingPreview {
   image: string;
   width: number;
   height: number;
+}
+
+export interface OverlayPicture {
+  enabled: boolean;
+  path: string;
+  position: "top-left" | "top-right" | "bottom-left" | "bottom-right" | "custom";
+  x: number;
+  y: number;
+  /** Width as a percentage of the video's width. */
+  size: number;
+  opacity: number;
+  /** Room from the edges as a percentage of the video's width. */
+  margin: number;
 }
 
 export interface GameColor {

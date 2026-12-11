@@ -355,41 +355,45 @@ function Toolbar({
   const addText = useEditor((s) => s.addText);
   const empty = useEditor((s) => s.doc.clips.length === 0);
   return (
-    <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-line px-2">
-      <IconButton
-        label="Split at playhead"
-        shortcut="S"
-        size="sm"
-        disabled={empty}
-        onClick={() => {
-          engineRef.current?.pause();
-          split(usePlayback.getState().time);
-        }}
-      >
-        <Scissors />
-      </IconButton>
-      <IconButton
-        label="Duplicate"
-        shortcut="Ctrl+D"
-        size="sm"
-        disabled={!selection}
-        onClick={duplicate}
-      >
-        <Copy />
-      </IconButton>
-      <IconButton label="Delete" shortcut="Del" size="sm" disabled={!selection} onClick={remove}>
-        <Trash2 />
-      </IconButton>
-      <span className="mx-1.5 h-4 w-px bg-line-strong" />
-      <IconButton
-        label="Add text"
-        shortcut="T"
-        size="sm"
-        onClick={() => addText(usePlayback.getState().time)}
-      >
-        <Type />
-      </IconButton>
-      <div className="flex-1" />
+    // Three columns: the edit tools sit in the middle, the zoom controls on the right.
+    <div className="grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-line px-2">
+      <div />
+      <div className="flex items-center gap-1 rounded-lg bg-tint/6 p-1">
+        <IconButton
+          label="Split at playhead"
+          shortcut="S"
+          className={EDIT_TOOL}
+          disabled={empty}
+          onClick={() => {
+            engineRef.current?.pause();
+            split(usePlayback.getState().time);
+          }}
+        >
+          <Scissors />
+        </IconButton>
+        <IconButton
+          label="Duplicate"
+          shortcut="Ctrl+D"
+          className={EDIT_TOOL}
+          disabled={!selection}
+          onClick={duplicate}
+        >
+          <Copy />
+        </IconButton>
+        <IconButton label="Delete" shortcut="Del" className={EDIT_TOOL} disabled={!selection} onClick={remove}>
+          <Trash2 />
+        </IconButton>
+        <span className="mx-1 h-5 w-px bg-line-strong" />
+        <IconButton
+          label="Add text"
+          shortcut="T"
+          className={EDIT_TOOL}
+          onClick={() => addText(usePlayback.getState().time)}
+        >
+          <Type />
+        </IconButton>
+      </div>
+      <div className="flex items-center justify-self-end gap-0.5">
       <IconButton label="Fit timeline" shortcut="Shift+Z" size="sm" onClick={onFit}>
         <Maximize2 />
       </IconButton>
@@ -408,9 +412,13 @@ function Toolbar({
       <IconButton label="Zoom in" shortcut="+" size="sm" onClick={() => onZoom(1.4)}>
         <Plus />
       </IconButton>
+      </div>
     </div>
   );
 }
+
+/** The main edit tools: larger than the zoom buttons and in full ink, so they read at a glance. */
+const EDIT_TOOL = "size-9 text-ink hover:bg-tint/12 [&_svg]:size-[18px]";
 
 const STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
 

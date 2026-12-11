@@ -1,12 +1,14 @@
-import { Check, Ellipsis, FileWarning, Star, Trash2 } from "lucide-react";
-import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { Check, Clapperboard, Ellipsis, FileWarning, FolderOpen, Gamepad2, Star, Trash2 } from "lucide-react";
+import { memo, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { attempt } from "@/app/store";
 import { ContextMenu, Menu } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/misc";
-import { media } from "@/lib/api";
+import { Tip } from "@/components/ui/tooltip";
+import { api, media } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
 import type { Clip } from "@/lib/types";
-import { clipMenu, deleteClips, effectiveDuration, trashLabel } from "./actions";
+import { clipMenu, deleteClips, editClips, effectiveDuration, setFavorite, trashLabel } from "./actions";
 import { useDragOut } from "./dragOut";
 
 export function Thumb({ clip, className, preview = true }: { clip: Clip; className?: string; preview?: boolean }) {
@@ -66,6 +68,51 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
   );
 }
 
+/** When Hindsight started: clips saved since then, in the last few hours, get a "New" badge. */
+const OPENED = Date.now();
+const FRESH_MS = 3 * 3_600_000;
+
+export function isNew(clip: Clip) {
+  return (
+    (clip.kind === "clip" || clip.kind === "recording") &&
+    clip.createdAt >= OPENED &&
+    Date.now() - clip.createdAt < FRESH_MS
+  );
+}
+
+/** One round button of the toolbar that appears over a thumbnail on hover. */
+function ThumbAction({
+  label,
+  onClick,
+  danger,
+  children,
+}: {
+  label: string;
+  onClick?: () => void;
+  danger?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Tip label={label} side="bottom">
+      <button
+        type="button"
+        aria-label={label}
+        tabIndex={-1}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick?.();
+        }}
+        className={cn(
+          "grid size-7 place-items-center rounded-md bg-black/65 text-white backdrop-blur-sm transition-colors [&_svg]:size-3.75",
+          danger ? "hover:bg-rec" : "hover:bg-black/85",
+        )}
+      >
+        {children}
+      </button>
+    </Tip>
+  );
+}
+
 export const ClipCard = memo(function ClipCard({
   clip,
   selected,
@@ -88,9 +135,9 @@ export const ClipCard = memo(function ClipCard({
         {...drag.handlers}
         data-drag={phase}
         className={cn(
-          "glass group relative overflow-hidden rounded-lg border bg-card transition-[border-color,background-color,transform,translate,scale,opacity,box-shadow] duration-150",
+          "glass group relative cursor-pointer overflow-hidden rounded-xl border bg-card p-1.5 transition-[border-color,background-color,transform,translate,scale,opacity,box-shadow] duration-150",
           selected
-            ? "border-accent-fg bg-accent-soft"
+            ? "border-accent-fg bg-accent-soft shadow-[0_0_0_1px_var(--accent-fg)]"
             : "border-line hover:-translate-y-0.5 hover:border-line-strong hover:bg-raised hover:shadow-[0_16px_32px_-18px_rgb(0_0_0/0.65)]",
           phase === "pressed" && "scale-[0.985]",
           phase === "dragging" &&
@@ -105,19 +152,69 @@ export const ClipCard = memo(function ClipCard({
           else onOpen(clip);
         }}
       >
-        <Thumb clip={clip} />
+        {/* Keyboard way in: Enter or Space clicks this button, the click reaches the card's handler above.
+            It lets the mouse through (pointer-events-none), so hover previews and drag keep working. */}
+        <button
+          type="button"
+          aria-label={`Open ${clip.name}`}
+          className="pointer-events-none absolute inset-0 z-10 rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-fg"
+        />
+        <div className="relative overflow-hidden rounded-lg">
+          <Thumb clip={clip} />
+          <span className="num pointer-events-none absolute right-2 bottom-2 rounded-md bg-black/75 px-1.5 py-0.5 text-xs text-white">
+            {duration(effectiveDuration(clip))}
+          </span>
+        </div>
         {phase === "dropped" && (
-          <span className="pointer-events-none absolute inset-x-0 top-0 grid aspect-video place-items-center bg-black/35 animate-fade">
+          <span className="pointer-events-none absolute inset-x-1.5 top-1.5 grid aspect-video place-items-center rounded-lg bg-black/35 animate-fade">
             <span className="accent-fill grid size-11 place-items-center rounded-full shadow-lg animate-pop">
               <Check className="size-5.5" strokeWidth={3} />
             </span>
           </span>
         )}
-        <span className="num pointer-events-none absolute top-0 right-0 m-2 rounded-sm bg-black/75 px-1.5 py-0.5 text-xs text-white">
-          {duration(effectiveDuration(clip))}
-        </span>
+        {!selecting && (
+          <div className="absolute top-3 right-3 flex translate-y-[-2px] items-center gap-1 opacity-0 transition-[opacity,translate] duration-150 group-focus-within:translate-y-0 group-focus-within:opacity-100 group-hover:translate-y-0 group-hover:opacity-100 has-[[data-state=open]]:translate-y-0 has-[[data-state=open]]:opacity-100">
+            <ThumbAction
+              label={clip.favorite ? "Remove from favorites" : "Add to favorites"}
+              onClick={() => void setFavorite([clip], !clip.favorite)}
+            >
+              <Star className={cn(clip.favorite && "fill-warn-dot text-warn-dot")} />
+            </ThumbAction>
+            {!clip.missing && (
+              <>
+                <ThumbAction label="Edit" onClick={() => void editClips([clip])}>
+                  <Clapperboard />
+                </ThumbAction>
+                <ThumbAction
+                  label="Show in folder"
+                  onClick={() => void attempt("Could not open the folder", () => api.revealClip(clip.id))}
+                >
+                  <FolderOpen />
+                </ThumbAction>
+              </>
+            )}
+            <ThumbAction label={trashLabel(clip)} danger onClick={() => void deleteClips([clip])}>
+              <Trash2 />
+            </ThumbAction>
+            <Menu items={menu}>
+              <button
+                type="button"
+                aria-label={`More actions for ${clip.name}`}
+                onClick={(e) => e.stopPropagation()}
+                className="grid size-7 place-items-center rounded-md bg-black/65 text-white backdrop-blur-sm transition-colors hover:bg-black/85 data-[state=open]:bg-black/85"
+              >
+                <Ellipsis className="size-4" />
+              </button>
+            </Menu>
+          </div>
+        )}
         {clip.favorite && (
-          <Star className="pointer-events-none absolute top-2.5 left-2.5 size-4 fill-warn-dot text-warn-dot drop-shadow group-hover:opacity-0" />
+          <Star
+            className={cn(
+              "pointer-events-none absolute top-3.5 size-4 fill-warn-dot text-warn-dot drop-shadow",
+              selecting ? "right-3.5" : "left-3.5 group-hover:opacity-0",
+            )}
+          />
         )}
         {onToggle && (
           <button
@@ -129,62 +226,46 @@ export const ClipCard = memo(function ClipCard({
               onToggle(clip, e);
             }}
             className={cn(
-              "absolute top-2 left-2 grid size-5.5 place-items-center rounded-md border transition-opacity",
+              "absolute top-3 left-3 grid size-5.5 place-items-center rounded-md border transition-opacity",
               selected
                 ? "accent-fill border-accent-fg"
                 : "border-white/40 bg-black/55 text-transparent hover:border-white",
-              selected || selecting ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+              selected || selecting ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
             )}
           >
             <Check className="size-3.5" strokeWidth={3} />
           </button>
         )}
-        <div className="flex items-start gap-1 py-2 pr-1.5 pl-3">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium" title={clip.name}>
+        <div className="px-1.5 pt-2 pb-0.5">
+          <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+            <span className="truncate" title={clip.name}>
               {clip.name}
-            </p>
-            <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-dim">
-              <span className="truncate" title={clip.game ?? undefined}>
-                {clip.game ?? kindLabel(clip)}
+            </span>
+            {isNew(clip) && (
+              <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs leading-4 font-semibold text-ink">
+                New
               </span>
-              <span className="text-faint">·</span>
-              <span className="shrink-0" title={fullDate(clip.createdAt)}>
-                {relativeDate(clip.createdAt)}
-              </span>
-            </p>
-            <p className="num mt-0.5 truncate text-xs text-faint">
-              {clip.missing
-                ? "File missing"
-                : [resolutionLabel(clip.width, clip.height), `${Math.round(clip.fps)} fps`, bytes(clip.size)]
-                    .filter((x) => x && x !== "0 fps")
-                    .join(" · ")}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-col items-center gap-0.5">
-            <Menu items={menu}>
-              <button
-                type="button"
-                aria-label={`Actions for ${clip.name}`}
-                onClick={(e) => e.stopPropagation()}
-                className="grid size-6 place-items-center rounded-md text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:bg-hover hover:text-ink focus-visible:opacity-100 data-[state=open]:opacity-100"
-              >
-                <Ellipsis className="size-4" />
-              </button>
-            </Menu>
-            <button
-              type="button"
-              aria-label={`${trashLabel(clip)}: ${clip.name}`}
-              title={trashLabel(clip)}
-              onClick={(e) => {
-                e.stopPropagation();
-                void deleteClips([clip]);
-              }}
-              className="grid size-6 place-items-center rounded-md text-faint transition-colors hover:bg-rec-soft hover:text-rec"
+            )}
+          </p>
+          <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-dim">
+            <span
+              className="inline-flex h-4 min-w-0 items-center gap-1 rounded-sm bg-tint/7 px-1.5"
+              title={clip.game ?? undefined}
             >
-              <Trash2 className="size-3.75" />
-            </button>
-          </div>
+              {clip.game && <Gamepad2 className="size-3 shrink-0" />}
+              <span className="truncate">{clip.game ?? kindLabel(clip)}</span>
+            </span>
+            <span className="shrink-0" title={fullDate(clip.createdAt)}>
+              {relativeDate(clip.createdAt)}
+            </span>
+          </p>
+          <p className="num mt-1 truncate text-xs text-faint">
+            {clip.missing
+              ? "File missing"
+              : [resolutionLabel(clip.width, clip.height), `${Math.round(clip.fps)} fps`, bytes(clip.size)]
+                  .filter((x) => x && x !== "0 fps")
+                  .join(" · ")}
+          </p>
         </div>
       </article>
     </ContextMenu>
@@ -194,9 +275,9 @@ export const ClipCard = memo(function ClipCard({
 /** Stands in for a clip card while the clips load: same size, so nothing moves when they arrive. */
 export function ClipCardSkeleton() {
   return (
-    <div aria-hidden="true" className="overflow-hidden rounded-lg border border-line bg-card">
-      <Skeleton className="aspect-video rounded-none" />
-      <div className="flex h-[68.5px] flex-col justify-center gap-2.5 px-3">
+    <div aria-hidden="true" className="overflow-hidden rounded-xl border border-line bg-card p-1.5">
+      <Skeleton className="aspect-video rounded-lg" />
+      <div className="flex h-[67px] flex-col justify-center gap-2.5 px-1.5">
         <Skeleton className="h-3 w-3/5" />
         <Skeleton className="h-2.5 w-2/5" />
         <Skeleton className="h-2.5 w-1/2" />

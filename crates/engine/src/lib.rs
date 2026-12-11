@@ -8,6 +8,7 @@ pub mod error;
 pub mod grade;
 pub mod mux;
 pub mod packet;
+pub mod picture;
 pub mod ring;
 pub mod session;
 pub mod stats;

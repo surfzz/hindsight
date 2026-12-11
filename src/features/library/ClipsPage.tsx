@@ -4,6 +4,7 @@ import {
   Clapperboard,
   Ellipsis,
   Film,
+  Folder,
   FolderPlus,
   Gamepad2,
   Import,
@@ -143,58 +144,93 @@ export function ClipsPage() {
   }, []);
 
   const filtered = term !== "" || game !== "" || scope !== "all";
+  const title =
+    collection !== null
+      ? (collections.find((c) => c.id === collection)?.name ?? "Collection")
+      : { all: "All clips", favorites: "Favorites", clips: "Captured", imports: "Imported", exports: "Exported" }[
+          scope as "all"
+        ];
+  const counts: Partial<Record<Scope, number>> = stats
+    ? {
+        all: stats.clipCount + stats.importCount + stats.exportCount,
+        clips: stats.clipCount,
+        imports: stats.importCount,
+        exports: stats.exportCount,
+      }
+    : {};
+  const scopeProps = (s: Scope) => ({ scope: s, current: scope, onPick: setScope, count: counts[s] });
   return (
     <div className="flex h-full">
-      <aside className="flex w-46 shrink-0 flex-col gap-0.5 overflow-y-auto px-2.5 pt-2 pb-4">
-        <ScopeButton scope="all" current={scope} onPick={setScope} icon={<Film />}>
-          All clips
-        </ScopeButton>
-        <ScopeButton scope="favorites" current={scope} onPick={setScope} icon={<Star />}>
-          Favorites
-        </ScopeButton>
-        <ScopeButton scope="clips" current={scope} onPick={setScope} icon={<Gamepad2 />}>
-          Captured
-        </ScopeButton>
-        <ScopeButton scope="imports" current={scope} onPick={setScope} icon={<Import />}>
-          Imported
-        </ScopeButton>
-        <ScopeButton scope="exports" current={scope} onPick={setScope} icon={<Clapperboard />}>
-          Exported
-        </ScopeButton>
-        <div className="mt-4 mb-1 flex items-center justify-between pr-0.5 pl-2.5">
-          <span className="text-xs font-medium text-faint">Collections</span>
-          <IconButton label="New collection" size="sm" onClick={() => void newCollection([])}>
-            <Plus />
-          </IconButton>
+      <aside className="w-54 shrink-0 overflow-y-auto pt-1 pb-4 pl-4">
+        <div className="glass flex flex-col divide-y divide-line rounded-xl border border-line bg-card">
+          <nav aria-label="Library" className="flex flex-col gap-0.5 p-2">
+            <SideHeading>Library</SideHeading>
+            <ScopeButton {...scopeProps("all")} icon={<Film />}>
+              All clips
+            </ScopeButton>
+            <ScopeButton {...scopeProps("favorites")} icon={<Star />}>
+              Favorites
+            </ScopeButton>
+            <ScopeButton {...scopeProps("clips")} icon={<Gamepad2 />}>
+              Captured
+            </ScopeButton>
+            <ScopeButton {...scopeProps("imports")} icon={<Import />}>
+              Imported
+            </ScopeButton>
+            <ScopeButton {...scopeProps("exports")} icon={<Clapperboard />}>
+              Exported
+            </ScopeButton>
+          </nav>
+          <div className="flex flex-col gap-0.5 p-2">
+            <SideHeading
+              action={
+                <IconButton label="New collection" size="sm" onClick={() => void newCollection([])}>
+                  <Plus />
+                </IconButton>
+              }
+            >
+              Collections
+            </SideHeading>
+            {collections.map((c) => (
+              <CollectionRow
+                key={c.id}
+                collection={c}
+                active={scope === `c${c.id}`}
+                onPick={() => setScope(`c${c.id}`)}
+                onGone={() => setScope("all")}
+              />
+            ))}
+            {collections.length === 0 && (
+              <p className="px-2.5 pb-1.5 text-xs text-dim">Group clips for a montage or a game night.</p>
+            )}
+          </div>
         </div>
-        {collections.map((c) => (
-          <CollectionRow
-            key={c.id}
-            collection={c}
-            active={scope === `c${c.id}`}
-            onPick={() => setScope(`c${c.id}`)}
-            onGone={() => setScope("all")}
-          />
-        ))}
-        {collections.length === 0 && (
-          <p className="px-2.5 text-xs text-faint">Group clips for a montage or a game night.</p>
-        )}
       </aside>
 
       <section className="relative flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-6 pt-1 pb-4">
+          <div className="mr-2 flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="truncate text-xl font-semibold tracking-tight" title={title}>
+              {title}
+            </h1>
+            {clips && (
+              <span className="num shrink-0 rounded-sm bg-tint/7 px-1.5 text-xs leading-5 text-ink">
+                {clips.length}
+              </span>
+            )}
+          </div>
           <SearchInput
             value={search}
             onChange={setSearch}
             placeholder="Search clips"
-            className="w-60"
+            className="w-52 shrink"
           />
           <Select
             label="Filter by game"
             value={game || "all"}
             onChange={(v) => setGame(v === "all" ? "" : v)}
             icon={<Gamepad2 />}
-            className="w-40"
+            className="w-38 shrink-0"
             options={[
               { value: "all", label: "All games" },
               ...(stats?.games ?? []).map((g) => ({ value: g, label: g })),
@@ -206,13 +242,10 @@ export function ClipsPage() {
             onChange={setSort}
             options={sorts}
             icon={<ArrowDownUp />}
-            className="w-32"
+            className="w-32 shrink-0"
           />
-          <span className="ml-1 truncate text-sm text-faint">
-            {clips ? plural(clips.length, "clip") : ""}
-          </span>
-          <div className="flex-1" />
-          <Button icon={<Import />} onClick={() => void importVideos()}>
+          <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-line-strong" />
+          <Button icon={<Import />} className="shrink-0" onClick={() => void importVideos()}>
             Import
           </Button>
         </div>
@@ -319,32 +352,45 @@ export function ClipsPage() {
   );
 }
 
+function SideHeading({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex h-7 items-center justify-between pr-0.5 pl-2.5">
+      <h2 className="text-2xs font-semibold tracking-wider text-dim uppercase">{children}</h2>
+      {action}
+    </div>
+  );
+}
+
+/** One row of the sidebar: active rows get the accent wash, the same as a picked menu item. */
+const sideRow = (active: boolean) =>
+  cn(
+    "flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+    active ? "bg-accent-soft font-medium text-ink [&_svg]:text-accent-fg" : "text-dim hover:bg-hover hover:text-ink",
+  );
+
 function ScopeButton({
   scope,
   current,
   onPick,
   icon,
+  count,
   children,
 }: {
   scope: Scope;
   current: Scope;
   onPick: (s: Scope) => void;
   icon: ReactNode;
+  count?: number;
   children: ReactNode;
 }) {
   const active = scope === current;
   return (
-    <button
-      type="button"
-      aria-current={active}
-      onClick={() => onPick(scope)}
-      className={cn(
-        "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors [&_svg]:size-3.5",
-        active ? "bg-raised font-medium" : "text-dim hover:bg-tint/5 hover:text-ink",
-      )}
-    >
+    <button type="button" aria-current={active} onClick={() => onPick(scope)} className={sideRow(active)}>
       {icon}
-      {children}
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {count !== undefined && (
+        <span className={cn("num text-xs", active ? "text-ink" : "text-dim")}>{count}</span>
+      )}
     </button>
   );
 }
@@ -362,16 +408,17 @@ function CollectionRow({
 }) {
   return (
     <div className="group relative">
-      <button
-        type="button"
-        onClick={onPick}
-        className={cn(
-          "flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors",
-          active ? "bg-raised font-medium" : "text-dim hover:bg-tint/5 hover:text-ink",
-        )}
-      >
+      <button type="button" aria-current={active} onClick={onPick} className={sideRow(active)}>
+        <Folder />
         <span className="min-w-0 flex-1 truncate">{collection.name}</span>
-        <span className="num text-xs text-faint group-hover:opacity-0">{collection.count}</span>
+        <span
+          className={cn(
+            "num text-xs group-focus-within:opacity-0 group-hover:opacity-0",
+            active ? "text-ink" : "text-dim",
+          )}
+        >
+          {collection.count}
+        </span>
       </button>
       <Menu
         items={[
@@ -412,7 +459,7 @@ function CollectionRow({
         <button
           type="button"
           aria-label={`Actions for ${collection.name}`}
-          className="absolute top-1 right-1 grid size-6 place-items-center rounded-sm text-faint opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-ink focus-visible:opacity-100 data-[state=open]:opacity-100"
+          className="absolute top-1.25 right-1.5 grid size-6 place-items-center rounded-md text-dim opacity-0 group-hover:opacity-100 hover:bg-hover hover:text-ink focus-visible:opacity-100 data-[state=open]:opacity-100"
         >
           <Ellipsis className="size-3.5" />
         </button>

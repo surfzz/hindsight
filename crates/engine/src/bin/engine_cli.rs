@@ -55,11 +55,16 @@ fn list() {
         );
     }
     println!("windows");
-    for w in targets::windows() {
+    let all = targets::windows();
+    for w in &all {
         println!(
-            "  {:>8} {:<24} {:<24} {}x{} game={} fullscreen={}",
-            w.hwnd, w.app, w.exe, w.width, w.height, w.is_game, w.fullscreen
+            "  {:>8} {:<24} {:<24} {}x{} game={} sure={} fullscreen={}",
+            w.hwnd, w.app, w.exe, w.width, w.height, w.is_game, w.certain, w.fullscreen
         );
+    }
+    match targets::running_game(&all, None) {
+        Some(w) => println!("automatic pick: {} ({})", w.app, w.exe),
+        None => println!("automatic pick: none, waiting for a game"),
     }
     println!("encoders");
     for e in video::list_encoders() {
@@ -246,6 +251,19 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
         Arc::new(|e| eprintln!("event: {e:?}")),
     )?;
     println!("{}", serde_json::to_string(rec.info()).unwrap_or_default());
+    if let Some(file) = get("--picture") {
+        let image = hindsight_engine::picture::load(std::path::Path::new(&file), hindsight_engine::picture::MAX_SIDE)?;
+        println!("picture: {}x{}", image.width, image.height);
+        rec.set_picture(Some(hindsight_engine::picture::overlay(
+            Arc::new(image),
+            &get("--picture-at").unwrap_or_else(|| "bottom-right".into()),
+            num("--picture-x", 0.5) as f32,
+            num("--picture-y", 0.5) as f32,
+            num("--picture-size", 12.0) as f32,
+            num("--picture-opacity", 1.0) as f32,
+            num("--picture-margin", 2.0) as f32,
+        )));
+    }
     let seconds = num("--seconds", 10.0);
     if let Some(file) = get("--sound") {
         let beside = has("--beside");

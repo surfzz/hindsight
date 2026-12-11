@@ -1,13 +1,19 @@
+// Card: Kyrie
+mod backdrop;
 mod card;
+mod glass;
 mod island;
+mod layout;
 mod marquee;
 mod media;
+mod notch;
 mod poll;
 mod screen;
 mod spectrum;
 
 use crate::state::AppState;
-use card::{Opts, Pixels, Renderer, Style};
+use card::{Opts, Pixels, Renderer, Style, LINES};
+use layout::Layout;
 use hindsight_engine::grade::{Overlay, OverlayImage};
 use hindsight_store::Settings;
 use media::{Art, Song};
@@ -77,15 +83,16 @@ fn opts(cfg: &Config, art: Option<&Art>) -> Opts {
         "custom" => hex(&cfg.custom_color).unwrap_or(accent),
         _ => art.map(|a| a.color).unwrap_or(accent),
     };
-    Opts::new(Style::parse(&cfg.style), cfg.art, cfg.progress, tint)
+    Opts { glass: cfg.glass.min(100) as f32 / 100.0, ..Opts::new(Style::parse(&cfg.style), cfg.art, cfg.progress, tint) }
 }
 
-/// Which way the on-screen island grows from its closed spot: sideways share and upward or not.
-fn island_side(cfg: &Config) -> (f32, bool) {
-    if let Some((fx, fy, _)) = custom(cfg, Style::Pill) {
+/// Which way an on-screen overlay that opens grows from its closed spot: sideways share and upward
+/// or not. The notch always hangs from the top, so it only ever grows down.
+fn island_side(cfg: &Config, style: Style) -> (f32, bool) {
+    if let Some((fx, fy, _)) = custom(cfg, style) {
         return (fx, fy > 0.5);
     }
-    let (vertical, horizontal) = position(cfg, Style::Pill);
+    let (vertical, horizontal) = position(cfg, style);
     let align = match horizontal {
         "left" => 0.0,
         "right" => 1.0,
@@ -128,7 +135,16 @@ pub fn clip_overlay(cfg: &Config, style: Style, image: Arc<OverlayImage>, ease: 
     let height = style.size().1 / 1080.0 * factor(&cfg.size);
     if let Some((fx, fy, toward)) = custom(cfg, style) {
         let slide = (1.0 - ease) * height * slide_share(style);
-        return Overlay { image, x: fx, y: fy + toward * slide, anchor: (fx, fy), height, alpha: ease };
+        return Overlay {
+            image,
+            x: fx,
+            y: fy + toward * slide,
+            anchor: (fx, fy),
+            height,
+            alpha: ease,
+            by_width: false,
+            margin: 0.0,
+        };
     }
     let (vertical, horizontal) = position(cfg, style);
     let (x, ax) = match horizontal {
@@ -145,7 +161,7 @@ pub fn clip_overlay(cfg: &Config, style: Style, image: Arc<OverlayImage>, ease: 
     } else {
         (0.03 - slide, 0.0)
     };
-    Overlay { image, x, y, anchor: (ax, ay), height, alpha: ease }
+    Overlay { image, x, y, anchor: (ax, ay), height, alpha: ease, by_width: false, margin: 0.0 }
 }
 
 fn screen_point(cfg: &Config, style: Style, m: &screen::Monitor, p: &Pixels, ease: f32) -> POINT {
@@ -175,6 +191,21 @@ fn screen_point(cfg: &Config, style: Style, m: &screen::Monitor, p: &Pixels, eas
         r.top + margin - slide
     };
     POINT { x, y }
+}
+
+/// How an on-screen overlay that opens on hover is laid out: which way it grows from its spot.
+fn hover_frame(cfg: &Config, style: Style) -> island::Frame {
+    let (align, up) = island_side(cfg, style);
+    island::Frame { screen: true, progress: cfg.progress, align, up }
+}
+
+/// Where the window of an overlay that opens on hover goes: placed so its closed spot lands where
+/// the closed overlay belongs. The window keeps the open size and never moves while it opens.
+fn window_at(cfg: &Config, layout: Layout, m: &screen::Monitor, scale: f32, ease: f32) -> POINT {
+    let spot = layout.spot();
+    let closed = Pixels { data: Vec::new(), width: ((spot.r - spot.l) * scale).ceil() as u32, height: ((spot.b - spot.t) * scale).ceil() as u32 };
+    let c = screen_point(cfg, layout.style, m, &closed, ease);
+    POINT { x: c.x - (spot.l * scale).round() as i32, y: c.y - (spot.t * scale).round() as i32 }
 }
 
 pub fn current() -> Option<SongView> {
@@ -316,19 +347,22 @@ fn run(app: &AppHandle) {
     let mut last_frame = Instant::now();
     let mut spectrum = spectrum::Spectrum::new();
     let mut capture: (Option<Instant>, Option<(u32, Option<String>)>) = (None, None);
+    // Card: Kyrie. How bright the screen is behind the glass card's text and shelf, and when it
+    // was last read.
+    let mut behind: (Option<Instant>, [f32; 2]) = (None, [1.0; 2]);
     let mut in_clip: Option<(String, Arc<OverlayImage>)> = None;
     let mut clip_set = false;
     let mut motion = island::Motion::default();
-    // Where the on-screen island window is, how it is laid out and its scale, for hover and clicks.
-    let mut area: Option<(POINT, island::Frame, f32)> = None;
+    // Where the on-screen window is, how it is laid out and its scale, for hover and clicks.
+    let mut area: Option<(POINT, Layout, f32)> = None;
     // Paused from the island: keep it up so it can be resumed.
     let mut held = false;
     let mut pressed: Option<(island::Action, Instant)> = None;
     // What a press on play/pause leads to, shown until the player agrees.
     let mut expect: Option<(bool, Instant)> = None;
     let mut hovered_at: Option<Instant> = None;
-    // How long each sliding line has been in view: the island's closed title, its open title and
-    // artist, and the closed title in clips.
+    // How long each sliding line has been in view: the closed title (and the notch's closed artist),
+    // the open title and artist, and the lines in clips.
     let mut clocks: [marquee::Clock; 4] = Default::default();
     // Dragging the progress bar, its hover light and how far it is held.
     let mut scrub: Option<Scrub> = None;
@@ -399,7 +433,10 @@ fn run(app: &AppHandle) {
                 }
             }
         }
-        let island_on = cfg.on_screen && Style::parse(&cfg.style) == Style::Pill;
+        // The styles that open into a player on hover: the island and the notch.
+        let style = Style::parse(&cfg.style);
+        let island_on = cfg.on_screen && Layout::hovers(style);
+        motion.feel = Layout::feel(style);
         let cursor = if island_on && show.value() > 0.0 { screen::cursor() } else { None };
         // The cursor in the island's own units, measured against the shape as it is drawn now.
         let local = cursor
@@ -537,8 +574,16 @@ fn run(app: &AppHandle) {
         let id = format!("{:?}", song.key());
         let pose = motion.pose;
         let open_text = clocks[1].tick(e > 0.0 && pose.reveal > 0.0 && pose.part(island::Part::Text) > 0.0, &id, now);
-        let marquee = [clocks[0].tick(e > 0.0 && pose.closed_row() > 0.0, &id, now), open_text, open_text];
-        let o = Opts { marquee: [clocks[3].tick(e > 0.0, &id, now), 0.0, 0.0], ..opts(&cfg, art.as_ref()) };
+        let marquee = match style {
+            // The card's title and artist are always in view while it shows; hover does not restart them.
+            Style::Card => [clocks[0].tick(e > 0.0, &id, now), clocks[1].tick(e > 0.0, &id, now), 0.0, 0.0],
+            _ => {
+                let closed = clocks[0].tick(e > 0.0 && pose.closed_row() > 0.0, &id, now);
+                [closed, open_text, open_text, closed]
+            }
+        };
+        // Clips show the closed overlay, whose lines all share one clock.
+        let o = Opts { marquee: [clocks[3].tick(e > 0.0, &id, now); LINES], ..opts(&cfg, art.as_ref()) };
         // Only while a line is gliding is anything redrawn for it; at rest it costs nothing.
         let mut scrolling = false;
         let levels = if song.playing {
@@ -548,7 +593,7 @@ fn run(app: &AppHandle) {
             card::bars(0.0, false)
         };
         let base = format!(
-            "{:?}|{}|{}{}|{}|{}|{}|{}|{:?}|{}|{}",
+            "{:?}|{}|{}{}|{}|{}|{}|{}|{:?}|{}|{}|{}",
             song.key(),
             song.playing,
             song.can_previous,
@@ -559,7 +604,8 @@ fn run(app: &AppHandle) {
             cfg.progress,
             o.tint.map(|v| (v * 255.0) as u8),
             cfg.size,
-            cfg.color
+            cfg.color,
+            cfg.glass
         );
         let smooth = show.moving() || motion.moving() || glowing || dragging || bar_lit.moving() || bar_held.moving();
         let animating = song.playing || smooth;
@@ -576,22 +622,33 @@ fn run(app: &AppHandle) {
             let m = screen::monitor();
             let scale = m.scale * factor(&cfg.size);
             let mut o = Opts { pose: motion.pose, glow, size, marquee, bar, ..opts(&cfg, art.as_ref()) };
-            // The closed pill's spot on screen; the island window is placed around it and never moves.
-            let mut closed_at = None;
-            if o.style == Style::Pill {
-                let small = ((island::SMALL.0 * scale).ceil() as u32, (island::SMALL.1 * scale).ceil() as u32);
-                let pill = Pixels { data: Vec::new(), width: small.0, height: small.1 };
-                closed_at = Some(screen_point(&cfg, o.style, &m, &pill, e));
-                let (align, up) = island_side(&cfg);
-                o.frame = island::Frame { screen: true, progress: cfg.progress, align, up };
+            if island_on {
+                o.frame = hover_frame(&cfg, o.style);
+            }
+            // Card: Kyrie. What is behind the card, read about twice a second where it last showed,
+            // so its text gets only the shadow that backdrop needs.
+            if o.style == Style::Card {
+                let placed = on_screen.as_ref().and_then(|s| s.placed);
+                if let Some((x, y, _)) = placed.filter(|_| behind.0.is_none_or(|t| t.elapsed() >= Duration::from_millis(500))) {
+                    let px = |v: f32| (v * scale).round() as i32;
+                    let areas = glass::regions(&o).map(|r| windows::Win32::Foundation::RECT { left: x + px(r.left), top: y + px(r.top), right: x + px(r.right), bottom: y + px(r.bottom) });
+                    if let Some(seen) = backdrop::brightness(&areas) {
+                        for (level, seen) in behind.1.iter_mut().zip(seen) {
+                            *level = backdrop::settle(*level, seen);
+                        }
+                    }
+                    behind.0 = Some(now);
+                }
+                o.backdrop = behind.1;
             }
             let key = format!(
-                "{base}|{scale}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                "{base}|{scale}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                 ((o.bar.lit * 1000.0).round() as i32, (o.bar.held * 1000.0).round() as i32),
                 o.pose,
                 o.frame,
                 o.glow.map(|g| (g * 1000.0).round() as i32),
-                o.size.map(|g| (g * 1000.0).round() as i32)
+                o.size.map(|g| (g * 1000.0).round() as i32),
+                o.backdrop.map(|b| (b * 100.0).round() as i32)
             );
             let sliding = screen_paint.as_ref().is_some_and(|r| r.scrolling(&song, &o, scale));
             scrolling |= sliding;
@@ -605,14 +662,8 @@ fn run(app: &AppHandle) {
             }
             if let (Some(s), Some(shown)) = (screen.as_mut(), on_screen.as_mut()) {
                 shown_on = Some(m.device.clone());
-                let at = match closed_at {
-                    Some(c) => {
-                        let pill = o.frame.closed();
-                        POINT { x: c.x - (pill.l * scale).round() as i32, y: c.y - (pill.t * scale).round() as i32 }
-                    }
-                    None => screen_point(&cfg, o.style, &m, &shown.pixels, e),
-                };
-                area = closed_at.map(|_| (at, o.frame, scale));
+                let at = if island_on { window_at(&cfg, o.layout(), &m, scale, e) } else { screen_point(&cfg, o.style, &m, &shown.pixels, e) };
+                area = island_on.then(|| (at, o.layout(), scale));
                 let placed = Some((at.x, at.y, (e.clamp(0.0, 1.0) * 255.0).round() as u8));
                 if shown.placed != placed && s.show(&shown.pixels, at, e).is_ok() {
                     shown.placed = placed;
@@ -652,6 +703,7 @@ fn run(app: &AppHandle) {
                             width: p.width,
                             height: p.height,
                             version: VERSION.fetch_add(1, Relaxed),
+                            mips: false,
                         });
                         in_clip = Some((key, image));
                     }
@@ -683,6 +735,7 @@ fn set_clip(app: &AppHandle, overlay: Option<Overlay>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use island::Pose;
     use windows::Win32::Foundation::RECT;
 
     fn cfg(style: &str, position: &str) -> Config {
@@ -690,7 +743,7 @@ mod tests {
     }
 
     fn image() -> Arc<OverlayImage> {
-        Arc::new(OverlayImage { pixels: vec![0; 16], width: 2, height: 2, version: 1 })
+        Arc::new(OverlayImage { pixels: vec![0; 16], width: 2, height: 2, version: 1, mips: false })
     }
 
     #[test]
@@ -729,6 +782,42 @@ mod tests {
         let p = Pixels { data: vec![], width: 380, height: 96 };
         let at = screen_point(&Config { x: 0.5, y: 1.0, ..cfg("card", "custom") }, Style::Card, &m, &p, 1.0);
         assert_eq!((at.x, at.y), (770, 984));
+    }
+
+    #[test]
+    fn open_overlays_stay_on_screen_in_every_corner() {
+        let m = screen::Monitor { rect: RECT { left: -1920, top: 0, right: 0, bottom: 1080 }, scale: 1.25, device: String::new() };
+        let r = m.rect;
+        let mut places: Vec<Config> = ["top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"].into_iter().map(|p| cfg("", p)).collect();
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.97, 0.52), (0.5, 0.49)] {
+            places.push(Config { x, y, ..cfg("", "custom") });
+        }
+        for style in [Style::Pill, Style::Notch, Style::Card] {
+            for place in &places {
+                for (size, progress) in [("small", true), ("medium", false), ("large", true)] {
+                    let c = Config { style: format!("{style:?}").to_lowercase(), size: size.into(), progress, ..place.clone() };
+                    let scale = m.scale * factor(&c.size);
+                    let layout = Layout::new(style, hover_frame(&c, style));
+                    let at = window_at(&c, layout, &m, scale, 1.0);
+                    let px = |v: f32| v * scale;
+                    for pose in [Pose::CLOSED, Pose::even(0.5), Pose::OPEN] {
+                        let s = layout.shape(pose);
+                        let (l, t, rt, b) = (at.x as f32 + px(s.l), at.y as f32 + px(s.t), at.x as f32 + px(s.r), at.y as f32 + px(s.b));
+                        let what = format!("{style:?} at {} ({}, {}) {size} {pose:?}", c.position, c.x, c.y);
+                        assert!(l >= r.left as f32 - 1.0 && rt <= r.right as f32 + 1.0, "{what}: {l}..{rt} wide");
+                        assert!(t >= r.top as f32 - 1.0 && b <= r.bottom as f32 + 1.0, "{what}: {t}..{b} tall");
+                    }
+                    // The closed overlay sits exactly where it would if it never opened.
+                    let closed = layout.spot();
+                    let spot = Pixels { data: vec![], width: (px(closed.r - closed.l)).ceil() as u32, height: (px(closed.b - closed.t)).ceil() as u32 };
+                    let want = screen_point(&c, style, &m, &spot, 1.0);
+                    assert!((at.x + px(closed.l).round() as i32 - want.x).abs() <= 1 && (at.y + px(closed.t).round() as i32 - want.y).abs() <= 1);
+                    if style == Style::Notch {
+                        assert_eq!(at.y, r.top, "the notch hangs from the top edge");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

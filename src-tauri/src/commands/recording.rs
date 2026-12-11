@@ -98,6 +98,43 @@ pub async fn list_encoders() -> CommandResult<Vec<EncoderInfo>> {
     blocking(|| Ok(video::list_encoders())).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicturePreview {
+    data_url: String,
+    width: u32,
+    height: u32,
+}
+
+/// A small copy of the overlay picture for the settings page, read the same way capture reads
+/// it, so a file that cannot be used shows its problem here first.
+#[tauri::command]
+pub async fn picture_preview(path: String) -> CommandResult<PicturePreview> {
+    blocking(move || {
+        let image = hindsight_engine::picture::load(std::path::Path::new(path.trim()), 480)?;
+        let rgba = unpremultiplied_rgba(&image.pixels);
+        Ok(PicturePreview {
+            data_url: format!(
+                "data:image/png;base64,{}",
+                crate::imaging::base64(&crate::imaging::png(&rgba, image.width, image.height))
+            ),
+            width: image.width,
+            height: image.height,
+        })
+    })
+    .await
+}
+
+fn unpremultiplied_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bgra.len());
+    for p in bgra.chunks_exact(4) {
+        let a = p[3] as u32;
+        let back = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+        out.extend_from_slice(&[back(p[2]), back(p[1]), back(p[0]), p[3]]);
+    }
+    out
+}
+
 #[tauri::command]
 pub fn suspend_hotkeys(on: bool) {
     hotkeys::suspend(on);
@@ -111,4 +148,14 @@ pub fn listen_for_hotkey(app: tauri::AppHandle, on: bool) {
 #[tauri::command]
 pub fn hotkey_problems() -> Vec<HotkeyProblem> {
     hotkeys::problems()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpremultiplied_rgba;
+
+    #[test]
+    fn the_preview_undoes_premultiplying() {
+        assert_eq!(unpremultiplied_rgba(&[0, 0, 128, 128, 10, 20, 30, 0]), vec![255, 0, 0, 128, 0, 0, 0, 0]);
+    }
 }

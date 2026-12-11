@@ -227,7 +227,7 @@ impl Frame {
     /// Where a part of the open layout sits from its final spot while it fades in: toward the closed
     /// pill, so it travels with the growing shape and settles as the shape lands.
     pub fn lift(&self, pose: Pose, part: Part) -> f32 {
-        (1.0 - pose.part(part)) * SETTLE * if self.up { 1.0 } else { -1.0 }
+        settle(pose, part, self.up)
     }
 
     /// A button's centre once the island is open.
@@ -262,8 +262,7 @@ impl Frame {
             return None;
         }
         let (l, r, mid) = self.bar();
-        let mid = mid + self.lift(pose, Part::Progress);
-        ((y - mid).abs() <= SEEK_REACH && x >= l - SEEK_SPILL && x <= r + SEEK_SPILL).then(|| self.along(x))
+        bar_at((l, r, mid + self.lift(pose, Part::Progress)), x, y)
     }
 
     /// The button under a point of the canvas, measured against where the buttons are drawn in this
@@ -272,12 +271,28 @@ impl Frame {
         if !self.screen || pose.part(Part::Buttons) < 0.3 || !self.shape(pose).contains(x, y) {
             return None;
         }
-        let lift = self.lift(pose, Part::Buttons);
-        ACTIONS.into_iter().find(|a| {
-            let (cx, cy) = self.button(*a);
-            (x - cx).hypot(y - cy - lift) <= BUTTON_REACH
-        })
+        button_at(x, y - self.lift(pose, Part::Buttons), |a| self.button(a))
     }
+}
+
+/// The button whose round hit area holds a point, given where each button's centre is. Shared by
+/// every style that opens into the player.
+pub fn button_at(x: f32, y: f32, centre: impl Fn(Action) -> (f32, f32)) -> Option<Action> {
+    ACTIONS.into_iter().find(|a| {
+        let (cx, cy) = centre(*a);
+        (x - cx).hypot(y - cy) <= BUTTON_REACH
+    })
+}
+
+/// How far along a progress bar, from `l` to `r` with its middle at `mid`, a point lands, when it is
+/// inside the bar's generous hit band. Shared by every style that opens into the player.
+pub fn bar_at((l, r, mid): (f32, f32, f32), x: f32, y: f32) -> Option<f32> {
+    ((y - mid).abs() <= SEEK_REACH && x >= l - SEEK_SPILL && x <= r + SEEK_SPILL).then(|| ((x - l) / (r - l)).clamp(0.0, 1.0))
+}
+
+/// How far a part travels with the growing shape while it fades in.
+pub fn settle(pose: Pose, part: Part, up: bool) -> f32 {
+    (1.0 - pose.part(part)) * SETTLE * if up { 1.0 } else { -1.0 }
 }
 
 /// A soft ease-out: moves from the first frame at an even pace, then lands with a long gentle
@@ -366,10 +381,26 @@ impl Tween {
     }
 }
 
+/// How a shape opens and closes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Feel {
+    /// The island: width first, then height, landing with one tiny overshoot.
+    #[default]
+    Spring,
+    /// Everything together on `curve`: `EASE_OPEN` to open and `EASE_CLOSE` to close, never passing
+    /// its goal. For the notch and the glass card, which grow out of a fixed edge or corner.
+    Ease,
+}
+
+/// How long an eased shape takes to open and to close.
+pub const EASE_OPEN: f32 = 0.28;
+pub const EASE_CLOSE: f32 = 0.24;
+
 #[derive(Default)]
 pub struct Motion {
     pub pose: Pose,
     pub open: bool,
+    pub feel: Feel,
     left_at: Option<Instant>,
     /// Which way the current trip goes, the pose it started from and how long it has run.
     heading: bool,
@@ -401,10 +432,17 @@ impl Motion {
     fn opening(&self, dt: f32) -> Pose {
         let reveal = (self.pose.reveal + dt / REVEAL_TIME).min(1.0);
         let t = self.trip;
+        let f = self.from;
+        if self.feel == Feel::Ease {
+            let k = curve(t / EASE_OPEN);
+            if k >= 1.0 && reveal >= 1.0 {
+                return Pose::OPEN;
+            }
+            return Pose { wide: lerp(f.wide, 1.0, k), tall: lerp(f.tall, 1.0, k), cover: lerp(f.cover, 1.0, k), reveal };
+        }
         if t >= HEIGHT_LAG + LAND && reveal >= 1.0 {
             return Pose::OPEN;
         }
-        let f = self.from;
         Pose {
             wide: lerp(f.wide, 1.0, spring(t)),
             tall: lerp(f.tall, 1.0, spring(t - HEIGHT_LAG)),
@@ -415,7 +453,7 @@ impl Motion {
 
     fn closing(&self, dt: f32) -> Pose {
         let reveal = (self.pose.reveal - dt / FADE_OUT).max(0.0);
-        let k = curve(self.trip / CLOSE_TIME);
+        let k = curve(self.trip / if self.feel == Feel::Ease { EASE_CLOSE } else { CLOSE_TIME });
         if k >= 1.0 && reveal <= 0.0 {
             return Pose::CLOSED;
         }
@@ -427,8 +465,9 @@ impl Motion {
         self.pose != if self.heading { Pose::OPEN } else { Pose::CLOSED }
     }
 
+    /// Back to closed and at rest, keeping how it moves.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self { feel: self.feel, ..Self::default() };
     }
 }
 
@@ -656,6 +695,42 @@ mod tests {
             last = m.pose;
         }
         assert!(m.open && m.pose.wide > before.wide * 0.5);
+    }
+
+    #[test]
+    fn the_eased_feel_opens_in_280_ms_and_closes_in_240_without_passing_its_goal() {
+        let mut m = Motion { feel: Feel::Ease, ..Motion::default() };
+        let start = Instant::now();
+        let poses = open_for(&mut m, start, 4, 100);
+        let settled = poses.iter().position(|p| *p == Pose::OPEN).map(|i| (i + 1) * 4);
+        assert!(settled.is_some_and(|t| (276..=340).contains(&t)), "settled after {settled:?} ms");
+        assert!(poses[0].wide > 0.005, "the first frame already moves");
+        for w in poses.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert!(b.wide >= a.wide && b.tall >= a.tall && b.wide <= 1.0 && b.tall <= 1.0, "straight up, no overshoot: {a:?} then {b:?}");
+            assert!(b.wide - a.wide < 0.05, "no frame jumps: {a:?} then {b:?}");
+            assert_eq!(a.wide, a.tall, "width and height move together");
+        }
+        let shape_at = poses.iter().position(|p| p.wide >= 1.0).map(|i| (i + 1) * 4).unwrap();
+        assert!((276..=284).contains(&shape_at), "the shape lands at {shape_at} ms");
+        // Closing: after the grace, down in about 240 ms.
+        let mut t = start + Duration::from_millis(400);
+        let mut closed_at = None;
+        let mut began = None;
+        for i in 1..=200u64 {
+            t += Duration::from_millis(4);
+            m.step(false, t, 0.004);
+            if m.open {
+                continue;
+            }
+            let first = *began.get_or_insert(i);
+            if m.pose == Pose::CLOSED && closed_at.is_none() {
+                closed_at = Some((i + 1 - first) * 4);
+            }
+        }
+        assert!(closed_at.is_some_and(|t| (236..=248).contains(&t)), "closed after {closed_at:?} ms");
+        m.reset();
+        assert_eq!(m.feel, Feel::Ease, "a reset keeps how it moves");
     }
 
     #[test]

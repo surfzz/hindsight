@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
     D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RENDER_TARGET_BLEND_DESC,
-    D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 
@@ -59,11 +59,14 @@ impl Grade {
     }
 }
 
+/// Premultiplied BGRA pixels, drawn on top of the captured frames.
 pub struct OverlayImage {
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
     pub version: u64,
+    /// Build smaller copies on the GPU once, so a large picture drawn small stays smooth.
+    pub mips: bool,
 }
 
 #[derive(Clone)]
@@ -72,25 +75,43 @@ pub struct Overlay {
     pub x: f32,
     pub y: f32,
     pub anchor: (f32, f32),
+    /// Share of the content's height, or of its width when `by_width` is set.
     pub height: f32,
     pub alpha: f32,
+    pub by_width: bool,
+    /// Room kept from the edges the anchor points to, as a share of the content's width.
+    pub margin: f32,
 }
 
+pub type OverlayKey = (u64, [u32; 8]);
+
 impl Overlay {
-    pub fn key(&self) -> (u64, [u32; 6]) {
-        (
-            self.image.version,
-            [self.x, self.y, self.anchor.0, self.anchor.1, self.height, self.alpha].map(f32::to_bits),
-        )
+    pub fn key(&self) -> OverlayKey {
+        let flag = if self.by_width { 1.0 } else { 0.0 };
+        let v = [self.x, self.y, self.anchor.0, self.anchor.1, self.height, self.alpha, self.margin, flag];
+        (self.image.version, v.map(f32::to_bits))
+    }
+
+    /// Where the image lands in content pixels: left, top, width, height.
+    pub fn place(&self, content: RECT) -> [f32; 4] {
+        let cw = (content.right - content.left).max(1) as f32;
+        let ch = (content.bottom - content.top).max(1) as f32;
+        let ratio = self.image.width as f32 / self.image.height.max(1) as f32;
+        let (w, h) = if self.by_width {
+            let w = self.height * cw;
+            (w, w / ratio)
+        } else {
+            let h = self.height * ch;
+            (h * ratio, h)
+        };
+        let m = self.margin * cw;
+        let left = content.left as f32 + self.x * cw - self.anchor.0 * w + (1.0 - 2.0 * self.anchor.0) * m;
+        let top = content.top as f32 + self.y * ch - self.anchor.1 * h + (1.0 - 2.0 * self.anchor.1) * m;
+        [left, top, w, h]
     }
 
     pub fn rect(&self, frame: (u32, u32), content: RECT) -> [f32; 4] {
-        let cw = (content.right - content.left).max(1) as f32;
-        let ch = (content.bottom - content.top).max(1) as f32;
-        let h = self.height * ch;
-        let w = h * self.image.width as f32 / self.image.height.max(1) as f32;
-        let left = content.left as f32 + self.x * cw - self.anchor.0 * w;
-        let top = content.top as f32 + self.y * ch - self.anchor.1 * h;
+        let [left, top, w, h] = self.place(content);
         let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
         [left / fw * 2.0 - 1.0, 1.0 - top / fh * 2.0, (left + w) / fw * 2.0 - 1.0, 1.0 - (top + h) / fh * 2.0]
     }
@@ -189,7 +210,16 @@ struct Stamp {
     constants: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
-    image: Option<(u64, (u32, u32), ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// One uploaded image per overlay slot, so two overlays never take turns uploading.
+    images: Vec<Option<StampImage>>,
+}
+
+struct StampImage {
+    version: u64,
+    dims: (u32, u32),
+    mips: bool,
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
 }
 
 unsafe impl Send for Grader {}
@@ -331,13 +361,13 @@ impl Grader {
                 constants: constants.ok_or_else(none)?,
                 sampler: sampler.ok_or_else(none)?,
                 blend: blend.ok_or_else(none)?,
-                image: None,
+                images: Vec::new(),
             });
         }
         Ok(())
     }
 
-    fn draw_overlay(&mut self, size: (u32, u32), content: RECT, overlay: &Overlay) -> Result<()> {
+    fn draw_overlay(&mut self, size: (u32, u32), content: RECT, overlay: &Overlay, slot: usize) -> Result<()> {
         self.stamp()?;
         let image = &overlay.image;
         if image.width == 0 || image.height == 0 || image.pixels.len() < (image.width * image.height * 4) as usize {
@@ -346,42 +376,47 @@ impl Grader {
         let device = self.d3d.device.clone();
         let ctx = self.d3d.context.clone();
         let stamp = self.stamp.as_mut().ok_or_else(|| EngineError::other("no overlay setup"))?;
+        if stamp.images.len() <= slot {
+            stamp.images.resize_with(slot + 1, || None);
+        }
         let dims = (image.width, image.height);
-        let current = stamp.image.as_ref().map(|(v, d, _, _)| (*v, *d));
-        if current != Some((image.version, dims)) {
-            if current.map(|(_, d)| d) == Some(dims) {
-                if let Some((v, _, tex, _)) = stamp.image.as_mut() {
-                    unsafe { ctx.UpdateSubresource(&*tex, 0, None, image.pixels.as_ptr() as _, image.width * 4, 0) };
-                    *v = image.version;
-                }
-            } else {
+        let entry = &mut stamp.images[slot];
+        if entry.as_ref().is_none_or(|e| e.version != image.version) {
+            if entry.as_ref().is_none_or(|e| e.dims != dims || e.mips != image.mips) {
+                *entry = None;
+                let srv = D3D11_BIND_SHADER_RESOURCE.0 as u32;
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: image.width,
                     Height: image.height,
-                    MipLevels: 1,
+                    MipLevels: if image.mips { 0 } else { 1 },
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    BindFlags: if image.mips { srv | D3D11_BIND_RENDER_TARGET.0 as u32 } else { srv },
+                    MiscFlags: if image.mips { D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32 } else { 0 },
                     ..Default::default()
-                };
-                let data = D3D11_SUBRESOURCE_DATA {
-                    pSysMem: image.pixels.as_ptr() as _,
-                    SysMemPitch: image.width * 4,
-                    SysMemSlicePitch: 0,
                 };
                 let (mut tex, mut view) = (None, None);
                 unsafe {
-                    device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)).ctx("Create overlay texture")?;
-                    let tex = tex.ok_or_else(|| EngineError::other("no overlay texture"))?;
-                    device.CreateShaderResourceView(&tex, None, Some(&mut view)).ctx("Create overlay view")?;
+                    device.CreateTexture2D(&desc, None, Some(&mut tex)).ctx("Create overlay texture")?;
+                    let texture = tex.ok_or_else(|| EngineError::other("no overlay texture"))?;
+                    device.CreateShaderResourceView(&texture, None, Some(&mut view)).ctx("Create overlay view")?;
                     let view = view.ok_or_else(|| EngineError::other("no overlay view"))?;
-                    stamp.image = Some((image.version, dims, tex, view));
+                    *entry = Some(StampImage { version: 0, dims, mips: image.mips, texture, view });
                 }
             }
+            if let Some(e) = entry.as_mut() {
+                unsafe {
+                    ctx.UpdateSubresource(&e.texture, 0, None, image.pixels.as_ptr() as _, image.width * 4, 0);
+                    if e.mips {
+                        ctx.GenerateMips(&e.view);
+                    }
+                }
+                e.version = image.version;
+            }
         }
-        let Some((_, _, _, view)) = stamp.image.as_ref() else {
+        let Some(view) = entry.as_ref().map(|e| e.view.clone()) else {
             return Ok(());
         };
         let r = overlay.rect(size, content);
@@ -393,7 +428,7 @@ impl Grader {
             ctx.PSSetShader(&stamp.ps, None);
             ctx.VSSetConstantBuffers(1, Some(&[Some(stamp.constants.clone())]));
             ctx.PSSetConstantBuffers(1, Some(&[Some(stamp.constants.clone())]));
-            ctx.PSSetShaderResources(1, Some(&[Some(view.clone())]));
+            ctx.PSSetShaderResources(1, Some(&[Some(view)]));
             ctx.PSSetSamplers(0, Some(&[Some(stamp.sampler.clone())]));
             ctx.OMSetBlendState(&stamp.blend, None, 0xFFFF_FFFF);
             ctx.Draw(4, 0);
@@ -409,7 +444,7 @@ impl Grader {
         size: (u32, u32),
         crop: Option<RECT>,
         grade: Grade,
-        overlay: Option<&Overlay>,
+        overlays: &[Option<&Overlay>],
     ) -> Result<ID3D11Texture2D> {
         let Some(input) = self.input(source)? else {
             return Ok(source.clone());
@@ -454,15 +489,17 @@ impl Grader {
             .as_ref()
             .map(|t| t.texture.clone())
             .ok_or_else(|| EngineError::other("no color target"))?;
-        if let Some(o) = overlay {
-            let content = crop.unwrap_or(RECT {
-                left: 0,
-                top: 0,
-                right: size.0 as i32,
-                bottom: size.1 as i32,
-            });
-            if let Err(e) = self.draw_overlay(size, content, o) {
-                log::warn!("overlay: {e}");
+        let content = crop.unwrap_or(RECT {
+            left: 0,
+            top: 0,
+            right: size.0 as i32,
+            bottom: size.1 as i32,
+        });
+        for (slot, o) in overlays.iter().enumerate() {
+            if let Some(o) = o {
+                if let Err(e) = self.draw_overlay(size, content, o, slot) {
+                    log::warn!("overlay: {e}");
+                }
             }
         }
         unsafe { self.d3d.context.OMSetRenderTargets(None, None) };
@@ -489,6 +526,42 @@ mod tests {
         let g = Grade { saturation: 0.0, ..Grade::default() };
         let [r, gg, b] = g.apply([0.9, 0.2, 0.1]);
         assert!((r - gg).abs() < 1e-6 && (gg - b).abs() < 1e-6);
+    }
+
+    fn picture(w: u32, h: u32, x: f32, y: f32, anchor: (f32, f32)) -> Overlay {
+        let image = Arc::new(OverlayImage { pixels: Vec::new(), width: w, height: h, version: 1, mips: true });
+        Overlay { image, x, y, anchor, height: 0.1, alpha: 1.0, by_width: true, margin: 0.02 }
+    }
+
+    #[test]
+    fn a_picture_sized_by_width_keeps_its_shape_and_margin_in_each_corner() {
+        let content = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let [l, t, w, h] = picture(400, 200, 0.0, 0.0, (0.0, 0.0)).place(content);
+        assert_eq!((w, h), (192.0, 96.0));
+        assert!((l - 38.4).abs() < 1e-3 && (t - 38.4).abs() < 1e-3, "{l} {t}");
+        let [l, t, w, h] = picture(400, 200, 1.0, 1.0, (1.0, 1.0)).place(content);
+        assert!((l + w - (1920.0 - 38.4)).abs() < 1e-3 && (t + h - (1080.0 - 38.4)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_picture_follows_the_cropped_content_not_the_bars() {
+        let content = RECT { left: 420, top: 0, right: 1500, bottom: 1080 };
+        let [l, _, w, _] = picture(100, 100, 1.0, 0.0, (1.0, 0.0)).place(content);
+        assert!((l + w - (1500.0 - 0.02 * 1080.0)).abs() < 1e-3);
+        assert!((w - 108.0).abs() < 1e-3);
+        let [l, _, w, _] = picture(100, 100, 0.5, 0.5, (0.5, 0.5)).place(content);
+        assert!((l + w / 2.0 - 960.0).abs() < 1e-3, "centred, no margin");
+    }
+
+    #[test]
+    fn keys_change_with_margin_and_sizing() {
+        let a = picture(10, 10, 0.0, 0.0, (0.0, 0.0));
+        let mut b = a.clone();
+        b.margin = 0.05;
+        assert_ne!(a.key(), b.key());
+        let mut c = a.clone();
+        c.by_width = false;
+        assert_ne!(a.key(), c.key());
     }
 
     #[test]

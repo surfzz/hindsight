@@ -35,6 +35,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         recording::list_sources,
         recording::list_devices,
         recording::list_encoders,
+        recording::picture_preview,
         recording::suspend_hotkeys,
         recording::listen_for_hotkey,
         recording::hotkey_problems,
