@@ -29,7 +29,7 @@ function Preview({ rule }: { rule: GameColor }) {
   return (
     <div className="aspect-video w-44 shrink-0 overflow-hidden rounded-lg bg-stage ring-1 ring-line">
       {clip ? (
-        <img src={media.thumb(clip.token)} alt="" className="size-full object-cover" style={{ filter }} />
+        <img src={media.thumb(clip.token)} alt="" loading="lazy" decoding="async" className="size-full object-cover" style={{ filter }} />
       ) : (
         <div
           className="size-full"

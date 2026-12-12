@@ -45,7 +45,9 @@ function Job({ job }: { job: ExportJob }) {
       <div className="flex items-center gap-2.5">
         {job.state === "running" && <Spinner className="text-accent-fg" />}
         {job.state === "queued" && <Spinner />}
-        {job.state === "done" && <CircleCheck className="size-4 text-ok" />}
+        {job.state === "done" && (
+          <CircleCheck data-export-done={job.id} className="size-4 text-ok" />
+        )}
         {job.state === "failed" && <CircleAlert className="size-4 text-rec" />}
         {job.state === "cancelled" && <CircleSlash className="size-4 text-faint" />}
         <p className="min-w-0 flex-1 truncate text-sm font-medium" title={job.path}>

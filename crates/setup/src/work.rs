@@ -16,6 +16,7 @@ const KNOWN: &[&str] = &[
     "ffmpeg/ffmpeg.exe",
     "ffmpeg/ffprobe.exe",
     "ffmpeg/LICENSE.txt",
+    "licenses/distortion-waves.txt",
 ];
 
 pub struct Plan {

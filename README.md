@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.2.27.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.2.32.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.2.27.exe
+Get-FileHash .\Hindsight-Setup-1.2.32.exe
 ```
 
 ## Is it safe?
@@ -186,3 +186,8 @@ scripts              toolchain, installer build, benchmark, verification
 Source available, all rights reserved. You may read the code and install and use the official
 release. You may not copy, modify, or redistribute the code or the program. The full terms are in
 [LICENSE](LICENSE).
+
+The export-done wave is drawn by [distortion-waves](https://www.npmjs.com/package/distortion-waves)
+by Jakub Antalik, under the MIT license. Its license is in
+[third-party/distortion-waves/LICENSE](third-party/distortion-waves/LICENSE) and is installed as
+`licenses\distortion-waves.txt`.

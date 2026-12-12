@@ -435,14 +435,14 @@ function Hero() {
 /** The main button: the accent fill with a thin top light and a soft glow. The fill itself stays
  * plain so its text keeps the accent's contrast. `hero-primary` (styles.css) swaps the fill when
  * the accent matches the surface, such as black on a dark theme. */
-const PRIMARY =
+export const PRIMARY =
   "hero-primary shadow-[inset_0_0_0_1px_var(--accent-edge),inset_0_1px_0_rgb(255_255_255/0.16),0_6px_18px_-8px_var(--accent)]";
 /** The other buttons: a quiet see-through fill with no outline. */
-const QUIET = "border-transparent bg-tint/7 hover:bg-tint/12 active:bg-tint/9";
+export const QUIET = "border-transparent bg-tint/7 hover:bg-tint/12 active:bg-tint/9";
 
 /** A hotkey shown as a small keycap inside the button it triggers, in the button's own colours.
  * On a solid button the cap is darker than the fill, so its light text keeps its contrast. */
-function Key({ combo, solid = false }: { combo: string; solid?: boolean }) {
+export function Key({ combo, solid = false }: { combo: string; solid?: boolean }) {
   if (!combo) return null;
   return (
     <kbd

@@ -1,20 +1,30 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { DialogHost } from "@/components/ui/dialog";
-import { ClipViewer } from "@/features/library/ClipViewer";
-import { EditorPage } from "@/features/editor/EditorPage";
 import { ExportTray } from "@/features/export/ExportTray";
 import { HomePage } from "@/features/home/HomePage";
 import { ClipsPage } from "@/features/library/ClipsPage";
 import { PerfPanel } from "@/features/perf/PerfPanel";
-import { RecordingsPage } from "@/features/recordings/RecordingsPage";
-import { SettingsPage } from "@/features/settings/SettingsPage";
 import { api, on } from "@/lib/api";
+import { ExportShimmer } from "./ExportShimmer";
 import { Frame } from "./Frame";
 import { Notch, StatusMenu } from "./Notch";
 import { finishLoading } from "./splash";
 import { useApp } from "./store";
 import { Toasts } from "./Toasts";
+
+// Pages that are not the first screen load in their own pieces, so start-up has less to read.
+// They are fetched in the background soon after start, so opening them stays instant.
+const pages = {
+  editor: () => import("@/features/editor/EditorPage"),
+  recordings: () => import("@/features/recordings/RecordingsPage"),
+  settings: () => import("@/features/settings/SettingsPage"),
+  viewer: () => import("@/features/library/ClipViewer"),
+};
+const EditorPage = lazy(() => pages.editor().then((m) => ({ default: m.EditorPage })));
+const RecordingsPage = lazy(() => pages.recordings().then((m) => ({ default: m.RecordingsPage })));
+const SettingsPage = lazy(() => pages.settings().then((m) => ({ default: m.SettingsPage })));
+const ClipViewer = lazy(() => pages.viewer().then((m) => ({ default: m.ClipViewer })));
 
 export function App() {
   const [ready, setReady] = useState(false);
@@ -56,26 +66,38 @@ export function App() {
   }, [queries]);
 
   useEffect(() => {
-    if (ready) requestAnimationFrame(finishLoading);
+    if (!ready) return;
+    requestAnimationFrame(finishLoading);
+    const warm = window.setTimeout(() => {
+      for (const load of Object.values(pages)) void load().catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(warm);
   }, [ready]);
 
   if (!ready) return null;
   return (
     <>
       <Frame start={<StatusMenu />} notch={<Notch />}>
-        <div key={route} className="h-full animate-page">
-          {route === "home" && <HomePage />}
-          {route === "clips" && <ClipsPage />}
-          {route === "editor" && <EditorPage />}
-          {route === "recordings" && <RecordingsPage />}
-          {route === "settings" && <SettingsPage />}
-        </div>
+        <Suspense fallback={null}>
+          <div key={route} className="h-full animate-page">
+            {route === "home" && <HomePage />}
+            {route === "clips" && <ClipsPage />}
+            {route === "editor" && <EditorPage />}
+            {route === "recordings" && <RecordingsPage />}
+            {route === "settings" && <SettingsPage />}
+          </div>
+        </Suspense>
         {showPerf && <PerfPanel />}
         <ExportTray />
       </Frame>
-      {viewer && <ClipViewer />}
+      {viewer && (
+        <Suspense fallback={null}>
+          <ClipViewer />
+        </Suspense>
+      )}
       <DialogHost />
       <Toasts />
+      <ExportShimmer />
     </>
   );
 }

@@ -3,6 +3,8 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Film,
+  Import,
   Maximize,
   Pause,
   Play,
@@ -10,12 +12,13 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
-import { IconButton } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Segmented, Select, Slider } from "@/components/ui/form";
-import { Spinner } from "@/components/ui/misc";
+import { EmptyState, Spinner } from "@/components/ui/misc";
 import { cn } from "@/lib/cn";
-import { timecode } from "@/lib/format";
+import { clamp, timecode } from "@/lib/format";
 import { useSize } from "@/lib/hooks";
+import { importToTimeline } from "../model/add";
 import { activeIndex, aspectRatio, fadeLevel, layout } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import type { TextOverlay } from "../model/types";
@@ -55,12 +58,14 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
-  const pad = full ? 0 : 20;
+  // A small margin around the picture: more of the space goes to the video in a small window.
+  const pad = full ? 0 : Math.round(clamp(Math.min(size.width, size.height) * 0.04, 10, 20));
   const maxW = Math.max(0, size.width - pad * 2);
   const maxH = Math.max(0, size.height - pad * 2);
   const w = Math.floor(Math.min(maxW, maxH * ratio));
   const h = Math.floor(w / ratio);
   const broken = Object.values(media).some((m) => m.state === "error");
+  const empty = doc.clips.length === 0;
   return (
     <div ref={shell} className="flex min-h-0 flex-1 flex-col bg-stage">
       <div
@@ -69,7 +74,11 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
         onPointerDown={(e) => e.target === e.currentTarget && select(null)}
       >
         <div
-          className="relative overflow-hidden bg-black shadow-xl shadow-shade/50"
+          className={cn(
+            "relative overflow-hidden bg-black shadow-xl shadow-shade/50",
+            !full && "rounded-md",
+            empty && "invisible",
+          )}
           style={{ width: w, height: h }}
           onClick={() => engineRef.current?.toggle()}
         >
@@ -78,10 +87,20 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
             <TextLayer key={t.id} text={t} width={w} height={h} />
           ))}
         </div>
-        {doc.clips.length === 0 && (
-          <p className="pointer-events-none absolute text-sm text-faint">
-            Add clips to the timeline to start
-          </p>
+        {empty && (
+          <div className="absolute inset-0 overflow-y-auto">
+            <EmptyState
+              icon={<Film />}
+              title="Add your first clip"
+              action={
+                <Button variant="primary" icon={<Import />} onClick={() => void importToTimeline()}>
+                  Import videos
+                </Button>
+              }
+            >
+              Drag a clip from the Clips panel onto the timeline below, or press + on a clip.
+            </EmptyState>
+          </div>
         )}
         {buffering && (
           <div className="pointer-events-none absolute">
@@ -137,12 +156,11 @@ function Transport({
         <IconButton
           label={playing ? "Pause" : "Play"}
           shortcut="Space"
-          variant="secondary"
           disabled={empty}
-          className="mx-1 size-9"
+          className="mx-1 size-9 text-ink [&_svg]:size-5"
           onClick={() => engine()?.toggle()}
         >
-          {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+          <PlayPauseIcon playing={playing} />
         </IconButton>
         <IconButton
           label="Next frame"
@@ -209,6 +227,27 @@ export async function toggleFullscreen(el: HTMLElement | null) {
   else await el?.requestFullscreen();
 }
 
+/**
+ * Play and Pause stacked in one box, crossfading with a small turn and scale whenever playback
+ * starts or stops (click, Space, K, or the end of the video). Reduced motion keeps only the fade.
+ */
+function PlayPauseIcon({ playing }: { playing: boolean }) {
+  const icon =
+    "col-start-1 row-start-1 transition-[opacity,scale,rotate] duration-200 ease-out motion-reduce:scale-100 motion-reduce:rotate-0 motion-reduce:duration-100";
+  return (
+    <span className="grid place-items-center">
+      <Play
+        fill="currentColor"
+        className={cn(icon, "translate-x-px", playing ? "-rotate-90 scale-50 opacity-0" : "rotate-0 scale-100 opacity-100")}
+      />
+      <Pause
+        fill="currentColor"
+        className={cn(icon, playing ? "rotate-0 scale-100 opacity-100" : "rotate-90 scale-50 opacity-0")}
+      />
+    </span>
+  );
+}
+
 export function stepFrame(engine: PreviewEngine | null, direction: 1 | -1, frames = 1) {
   if (!engine) return;
   engine.pause();
@@ -234,8 +273,8 @@ function Clock({ total }: { total: number }) {
   }, []);
   return (
     <span className="num text-sm whitespace-nowrap">
-      <span ref={ref} />
-      <span className="hidden text-faint @[560px]:inline"> / {timecode(total)}</span>
+      <span ref={ref} className="text-base font-medium text-ink" />
+      <span className="hidden text-dim @[480px]:inline"> / {timecode(total)}</span>
     </span>
   );
 }

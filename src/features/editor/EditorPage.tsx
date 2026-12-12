@@ -1,21 +1,28 @@
 import {
+  Check,
   ChevronLeft,
   Clapperboard,
   Film,
+  Pencil,
   Plus,
+  RectangleHorizontal,
+  RectangleVertical,
   Redo2,
   Share,
+  Square,
   Undo2,
 } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type PointerEvent } from "react";
 import { attempt, useApp } from "@/app/store";
 import { Button, IconButton } from "@/components/ui/button";
 import { prompt } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/form";
-import { EmptyState } from "@/components/ui/misc";
+import { EmptyState, Spinner } from "@/components/ui/misc";
+import { Tip } from "@/components/ui/tooltip";
 import { ExportDialog } from "@/features/export/ExportDialog";
+import { cn } from "@/lib/cn";
 import { clamp } from "@/lib/format";
-import { isTyping, useProjects } from "@/lib/hooks";
+import { isTyping, useProjects, useSize } from "@/lib/hooks";
 import { useEditor, usePlayback } from "./model/store";
 import type { Aspect } from "./model/types";
 import { DragGhost, MediaPanel } from "./panels/MediaPanel";
@@ -125,16 +132,35 @@ function usePaneSize(key: string, initial: number, min: number, max: number) {
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
   };
-  return [size, drag] as const;
+  // Arrow keys on a focused divider move it too.
+  const nudge = (axis: "x" | "y", sign: 1 | -1) => (e: KeyEvent<HTMLElement>) => {
+    const keys = axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    const dir = keys.indexOf(e.key);
+    if (dir < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = clamp(size + (dir === 1 ? 16 : -16) * sign, min, max);
+    setSize(next);
+    try {
+      localStorage.setItem(key, String(Math.round(next)));
+    } catch {
+    }
+  };
+  return [size, drag, nudge] as const;
 }
+
+/** The timeline's first height: a little shorter in a small window, so the video gets the room. */
+const TIMELINE_START = typeof window !== "undefined" && window.innerHeight < 760 ? 244 : 262;
 
 function Workspace() {
   const engineRef = useRef<PreviewEngine | null>(null);
-  const root = useRef<HTMLDivElement>(null);
+  const [root, rootSize] = useSize<HTMLDivElement>();
   const [exporting, setExporting] = useState(false);
-  const [left, dragLeft] = usePaneSize("pane-media", 264, 210, 420);
-  const [right, dragRight] = usePaneSize("pane-inspector", 292, 250, 400);
-  const [bottom, dragBottom] = usePaneSize("pane-timeline", 262, 210, 460);
+  const [left, dragLeft, nudgeLeft] = usePaneSize("pane-media", 264, 210, 420);
+  const [right, dragRight, nudgeRight] = usePaneSize("pane-inspector", 292, 250, 400);
+  const [stored, dragBottom, nudgeBottom] = usePaneSize("pane-timeline", TIMELINE_START, 210, 460);
+  // A tall saved timeline never squeezes the video below a usable size when the window is small.
+  const bottom = rootSize.height ? Math.min(stored, Math.max(210, rootSize.height - 48 - 230)) : stored;
 
   useEffect(() => {
     usePlayback.setState({ time: 0, playing: false });
@@ -197,18 +223,36 @@ function Workspace() {
       <div className="flex min-h-0 flex-1">
         <div className="relative shrink-0" style={{ width: left }}>
           <MediaPanel />
-          <Divider axis="x" className="-right-1" onPointerDown={dragLeft("x", 1)} />
+          <Divider
+            axis="x"
+            label="Resize the media panel"
+            className="-right-1"
+            onPointerDown={dragLeft("x", 1)}
+            onKeyDown={nudgeLeft("x", 1)}
+          />
         </div>
         <div data-preview className="flex min-w-0 flex-1 flex-col">
           <Preview engineRef={engineRef} />
         </div>
         <div className="relative shrink-0" style={{ width: right }}>
           <Inspector />
-          <Divider axis="x" className="-left-1" onPointerDown={dragRight("x", -1)} />
+          <Divider
+            axis="x"
+            label="Resize the settings panel"
+            className="-left-1"
+            onPointerDown={dragRight("x", -1)}
+            onKeyDown={nudgeRight("x", -1)}
+          />
         </div>
       </div>
       <div className="relative shrink-0 border-t border-line" style={{ height: bottom }}>
-        <Divider axis="y" className="-top-1" onPointerDown={dragBottom("y", -1)} />
+        <Divider
+          axis="y"
+          label="Resize the timeline"
+          className="-top-1"
+          onPointerDown={dragBottom("y", -1)}
+          onKeyDown={nudgeBottom("y", -1)}
+        />
         <Timeline engineRef={engineRef} />
       </div>
       <DragGhost />
@@ -217,26 +261,57 @@ function Workspace() {
   );
 }
 
+/** A resize handle between panes: a short grip shows where to grab, the full line lights up on hover. */
 function Divider({
   axis,
+  label,
   className,
   onPointerDown,
+  onKeyDown,
 }: {
   axis: "x" | "y";
+  label: string;
   className: string;
   onPointerDown: (e: PointerEvent<HTMLElement>) => void;
+  onKeyDown: (e: KeyEvent<HTMLElement>) => void;
 }) {
+  const x = axis === "x";
   return (
     <div
       role="separator"
-      aria-orientation={axis === "x" ? "vertical" : "horizontal"}
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation={x ? "vertical" : "horizontal"}
+      title={label}
       onPointerDown={onPointerDown}
-      className={`absolute z-20 touch-none transition-colors hover:bg-accent-fg/60 ${className} ${
-        axis === "x" ? "inset-y-0 w-2 cursor-col-resize" : "inset-x-0 h-2 cursor-row-resize"
-      }`}
-    />
+      onKeyDown={onKeyDown}
+      className={cn(
+        "group absolute z-20 flex touch-none items-center justify-center outline-none",
+        x ? "inset-y-0 w-2 cursor-col-resize" : "inset-x-0 h-2 cursor-row-resize",
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          "transition-colors group-hover:bg-accent-fg group-focus-visible:bg-accent-fg group-active:bg-accent-fg",
+          x ? "h-full w-0.5" : "h-0.5 w-full",
+        )}
+      />
+      <span
+        className={cn(
+          "absolute rounded-full bg-line-strong transition-colors group-hover:bg-accent-fg group-focus-visible:bg-accent-fg",
+          x ? "h-8 w-1" : "h-1 w-8",
+        )}
+      />
+    </div>
   );
 }
+
+const ASPECTS: { value: Aspect; label: string; title: string; icon: React.ReactNode }[] = [
+  { value: "16:9", label: "16:9", title: "Landscape, for YouTube", icon: <RectangleHorizontal /> },
+  { value: "9:16", label: "9:16", title: "Portrait, for TikTok, Shorts and Reels", icon: <RectangleVertical /> },
+  { value: "1:1", label: "1:1", title: "Square", icon: <Square /> },
+];
 
 function TopBar({ onExport }: { onExport: () => void }) {
   const project = useEditor((s) => s.project);
@@ -260,46 +335,70 @@ function TopBar({ onExport }: { onExport: () => void }) {
     }
   };
   return (
-    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-2.5">
-      <IconButton
-        label="All projects"
-        onClick={() =>
-          void attempt("Could not close the project", () => useEditor.getState().closeProject())
-        }
-      >
-        <ChevronLeft />
-      </IconButton>
-      <button
-        type="button"
-        title="Rename project"
-        onClick={() => void rename()}
-        className="max-w-72 truncate rounded-md px-2 py-1 text-base font-medium hover:bg-raised"
-      >
-        {project?.name}
-      </button>
-      <span className="text-xs text-faint">{saved ? "Saved" : "Saving…"}</span>
-      <div className="flex-1" />
-      <IconButton label="Undo" shortcut="Ctrl+Z" disabled={!canUndo} onClick={undo}>
-        <Undo2 />
-      </IconButton>
-      <IconButton label="Redo" shortcut="Ctrl+Y" disabled={!canRedo} onClick={redo}>
-        <Redo2 />
-      </IconButton>
-      <Segmented
-        label="Aspect ratio"
-        size="sm"
-        className="mx-2"
-        value={aspect}
-        onChange={(v: Aspect) => edit((d) => ({ ...d, aspect: v }))}
-        options={[
-          { value: "16:9", label: "16:9" },
-          { value: "9:16", label: "9:16" },
-          { value: "1:1", label: "1:1" },
-        ]}
-      />
-      <Button variant="primary" icon={<Share />} disabled={empty} onClick={onExport}>
-        Export
-      </Button>
+    <div className="@container grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-line px-2.5">
+      <div className="flex min-w-0 items-center gap-1">
+        <Button
+          variant="ghost"
+          icon={<ChevronLeft />}
+          className="pl-1.5"
+          onClick={() =>
+            void attempt("Could not close the project", () => useEditor.getState().closeProject())
+          }
+        >
+          Projects
+        </Button>
+        <span className="mx-1 h-5 w-px shrink-0 bg-line-strong" />
+        <Tip label="Rename project">
+          <button
+            type="button"
+            onClick={() => void rename()}
+            className="group flex h-8 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-raised"
+          >
+            <span className="truncate text-base font-semibold">{project?.name}</span>
+            <Pencil className="size-3.5 shrink-0 text-dim group-hover:text-ink" />
+          </button>
+        </Tip>
+        <span
+          className="flex shrink-0 items-center gap-1 text-xs text-dim [&_svg]:size-3.5"
+          aria-live="polite"
+        >
+          {saved ? <Check /> : <Spinner className="size-3" />}
+          <span className="hidden @[760px]:inline">{saved ? "Saved" : "Saving…"}</span>
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="hidden text-xs text-dim @[900px]:inline">Format</span>
+        <Segmented
+          label="Video format"
+          value={aspect}
+          onChange={(v: Aspect) => edit((d) => ({ ...d, aspect: v }))}
+          options={ASPECTS.map((a) => ({
+            value: a.value,
+            title: a.title,
+            label: (
+              <>
+                {a.icon}
+                {a.label}
+              </>
+            ),
+          }))}
+        />
+      </div>
+      <div className="flex items-center justify-self-end gap-1">
+        <IconButton label="Undo" shortcut="Ctrl+Z" disabled={!canUndo} onClick={undo}>
+          <Undo2 />
+        </IconButton>
+        <IconButton label="Redo" shortcut="Ctrl+Y" disabled={!canRedo} onClick={redo}>
+          <Redo2 />
+        </IconButton>
+        <Tip label={empty ? "Add a clip first" : "Export video"} shortcut={empty ? undefined : "Ctrl+E"}>
+          <span className="ml-1.5 inline-flex">
+            <Button variant="primary" icon={<Share />} disabled={empty} onClick={onExport}>
+              Export
+            </Button>
+          </span>
+        </Tip>
+      </div>
     </div>
   );
 }

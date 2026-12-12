@@ -21,6 +21,7 @@ try {
         "WebView2Loader.dll=$out\WebView2Loader.dll" `
         "ffmpeg/ffmpeg.exe=$root\$ffmpeg\ffmpeg.exe" `
         "ffmpeg/LICENSE.txt=$root\$ffmpeg\LICENSE.txt" `
+        "licenses/distortion-waves.txt=$root\third-party\distortion-waves\LICENSE" `
         "LICENSE.txt=$root\LICENSE"
     Need-Success 'Packing'
     $hash = (Get-FileHash $setup -Algorithm SHA256).Hash

@@ -1,6 +1,16 @@
-import { Copy, FileWarning, Gauge, Music, Scissors, Trash2, Type, VolumeX } from "lucide-react";
-import { memo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Blend, Copy, FileWarning, Gauge, Music, Plus, Scissors, Trash2, Type, VolumeX } from "lucide-react";
+import {
+  memo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from "react";
 import { ContextMenu, Menu, type MenuEntry } from "@/components/ui/menu";
+import { Tip } from "@/components/ui/tooltip";
 import { media as mediaUrl } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { clamp, duration as formatDuration, timecode } from "@/lib/format";
@@ -91,18 +101,20 @@ function Edge({
       role="slider"
       aria-label={label}
       aria-valuenow={0}
+      title={`${label}: drag to trim`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.stopPropagation();
         onPointerDown(e);
       }}
       className={cn(
-        "absolute inset-y-0 z-10 grid w-2.5 cursor-ew-resize touch-none accent-fill place-items-center opacity-0 transition-opacity group-hover:opacity-100",
-        side === "left" ? "left-0 rounded-l-md" : "right-0 rounded-r-md",
+        "absolute inset-y-0 z-10 flex w-3 cursor-ew-resize touch-none items-center justify-center gap-px accent-fill opacity-0 transition-opacity group-hover:opacity-100",
+        side === "left" ? "left-0 rounded-l-[4px]" : "right-0 rounded-r-[4px]",
         visible && "opacity-100",
       )}
     >
-      <span className="h-4 w-0.5 rounded-full bg-accent-ink/80" />
+      <span className="h-3.5 w-px rounded-full bg-accent-ink/85" />
+      <span className="h-3.5 w-px rounded-full bg-accent-ink/85" />
     </div>
   );
 }
@@ -208,7 +220,7 @@ export const ClipBlock = memo(function ClipBlock({
           onPointerDown={drag}
           className={cn(
             "group absolute inset-y-0 touch-none overflow-hidden rounded-md border-2 bg-raised",
-            selected ? "border-accent-fg" : "border-transparent",
+            selected ? "border-accent-fg" : "border-transparent hover:border-tint/40",
             dragX !== null && "z-30 opacity-85 shadow-xl shadow-shade/60",
             settled && dragX === null && "transition-[left] duration-150 ease-out",
           )}
@@ -256,8 +268,8 @@ export const ClipBlock = memo(function ClipBlock({
           )}
           {fadeIn > 2 && <Fade side="left" width={fadeIn} />}
           {fadeOut > 2 && <Fade side="right" width={fadeOut} />}
-          <div className="pointer-events-none absolute inset-x-1.5 top-1 flex items-center gap-1 text-2xs text-white">
-            <span className="min-w-0 truncate rounded-sm bg-black/60 px-1.5 py-0.5">{clip.name}</span>
+          <div className="pointer-events-none absolute inset-x-2.5 top-1 flex items-center gap-1 text-xs text-white">
+            <span className="min-w-0 truncate rounded-sm bg-black/65 px-1.5 py-px font-medium">{clip.name}</span>
             {clip.speed !== 1 && (
               <span className="num flex shrink-0 items-center gap-0.5 rounded-sm bg-black/60 px-1 py-0.5">
                 <Gauge className="size-3" />
@@ -325,29 +337,32 @@ function Junction({ item, zoom, shift }: { item: Placed; zoom: number; shift: nu
           },
         }))}
       >
-        <button
-          type="button"
+        <TipButton
+          tip={type === "none" ? "Add a transition" : `Transition: ${label}`}
           data-block
-          aria-label={`Transition: ${label}`}
-          title={`Transition: ${label}`}
+          aria-label={type === "none" ? "Add a transition" : `Transition: ${label}`}
           onPointerDown={(e) => e.stopPropagation()}
           className={cn(
-            "absolute top-[84%] z-20 grid size-4 -translate-1/2 rotate-45 place-items-center rounded-[4px] border transition-[opacity,transform,background-color]",
+            "absolute top-[68%] z-20 grid size-6 -translate-1/2 place-items-center rounded-full border shadow-md shadow-shade/40 transition-[opacity,scale,background-color] hover:scale-110 [&_svg]:size-3.5",
             type === "none"
-              ? "border-tint/35 bg-panel/90 opacity-55 hover:scale-110 hover:opacity-100"
-              : "accent-fill border-accent-fg hover:scale-110",
+              ? "border-line-strong bg-raised text-ink opacity-80 hover:opacity-100"
+              : "accent-fill border-accent-edge",
           )}
           style={{ left: (start + overlap / 2) * zoom + shift }}
         >
-          <span
-            className={cn(
-              "size-1.5 rounded-full",
-              type === "none" ? "bg-tint/70" : "bg-accent-ink",
-            )}
-          />
-        </button>
+          {type === "none" ? <Plus /> : <Blend />}
+        </TipButton>
       </Menu>
     </>
+  );
+}
+
+/** A plain button with a tooltip that passes its props on, so a menu can open from it. */
+function TipButton({ tip, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { tip: string; ref?: Ref<HTMLButtonElement>; "data-block"?: boolean }) {
+  return (
+    <Tip label={tip}>
+      <button type="button" {...props} />
+    </Tip>
   );
 }
 
@@ -422,7 +437,7 @@ function FreeBlock({
         className={cn(
           "group absolute touch-none overflow-hidden rounded-md border-2",
           className,
-          selected ? "border-accent-fg" : "border-transparent",
+          selected ? "border-accent-fg" : "border-transparent hover:border-white/35",
         )}
         style={{
           left: start * zoom,

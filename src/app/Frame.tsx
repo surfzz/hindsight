@@ -31,7 +31,7 @@ export function Frame({
   children: ReactNode;
 }) {
   return (
-    <div className="app-fill relative flex h-full flex-col p-2">
+    <div data-wave-root className="app-fill relative isolate flex h-full flex-col p-2">
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl panel-fill">
         <header data-tauri-drag-region className="flex h-13 shrink-0 items-center gap-2.5 pl-4">
           <Mark className="pointer-events-none size-5 shrink-0" />

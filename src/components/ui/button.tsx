@@ -79,7 +79,7 @@ export function IconButton({
         aria-pressed={active}
         variant={variant}
         size={size}
-        className={cn(box, active && "bg-accent-soft text-accent-fg hover:text-accent-fg", className)}
+        className={cn(box, active && "is-on bg-accent-soft text-accent-fg hover:text-accent-fg", className)}
         {...props}
       />
     </Tip>

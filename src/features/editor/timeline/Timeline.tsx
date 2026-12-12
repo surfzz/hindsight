@@ -17,21 +17,26 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
-import { attempt } from "@/app/store";
-import { IconButton } from "@/components/ui/button";
+import { attempt, useApp } from "@/app/store";
+import { Button, IconButton } from "@/components/ui/button";
 import { Slider } from "@/components/ui/form";
+import { Kbd } from "@/components/ui/misc";
+import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { clamp } from "@/lib/format";
-import { useLatest, useSize } from "@/lib/hooks";
+import { isTyping, useLatest, useSize } from "@/lib/hooks";
+import { pickMusic } from "../model/add";
 import { layout } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import type { PreviewEngine } from "../preview/engine";
 import { ClipBlock, MusicBlock, TextBlock, type Snap } from "./blocks";
 import { LANE } from "./constants";
 
-const HEAD = 44;
+/** The track names on the left. */
+const HEAD = 84;
 const RULER = 26;
 const GAP = 6;
 
@@ -122,6 +127,23 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
     },
     [zoomAt, view],
   );
+
+  // The zoom shortcuts shown in the toolbar's tooltips.
+  const keys = useLatest({ fit, zoomCentered });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e) || useApp.getState().viewer) return;
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+      const k = keys.current;
+      if (e.shiftKey && e.code === "KeyZ") k.fit();
+      else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") k.zoomCentered(1 / 1.4);
+      else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") k.zoomCentered(1.4);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [keys]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -244,18 +266,18 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
       <div ref={outer} className="relative min-h-0 flex-1">
         <div className="absolute inset-0 flex">
           <div
-            className="flex shrink-0 flex-col items-center border-r border-line text-faint"
+            className="flex shrink-0 flex-col border-r border-line"
             style={{ width: HEAD, paddingTop: RULER + GAP, gap: GAP }}
           >
-            <LaneIcon height={textH}>
-              <Type />
-            </LaneIcon>
-            <LaneIcon height={LANE.video}>
-              <Video />
-            </LaneIcon>
-            <LaneIcon height={musicH}>
-              <Music />
-            </LaneIcon>
+            <LaneName height={textH} icon={<Type />}>
+              Text
+            </LaneName>
+            <LaneName height={LANE.video} icon={<Video />}>
+              Video
+            </LaneName>
+            <LaneName height={musicH} icon={<Music />}>
+              Music
+            </LaneName>
           </div>
           <div
             ref={scroller}
@@ -270,7 +292,17 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
             <div ref={content} className="relative min-h-full" style={{ width }}>
               <Ruler zoom={zoom} scroll={scroll} width={view} />
               <div className="flex flex-col" style={{ gap: GAP, paddingTop: GAP }}>
-                <div className="relative" style={{ height: textH }}>
+                <div className="relative rounded-md bg-tint/4" style={{ height: textH }}>
+                  {doc.texts.length === 0 && (
+                    <LaneHint left={scroll}>
+                      <HintButton icon={<Plus />} onClick={() => useEditor.getState().addText(usePlayback.getState().time)}>
+                        Add text
+                      </HintButton>
+                      <span className="text-xs text-dim">
+                        or press <Kbd>T</Kbd>
+                      </span>
+                    </LaneHint>
+                  )}
                   {doc.texts.map((t) => (
                     <TextBlock
                       key={t.id}
@@ -298,6 +330,9 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
                       onHold={setHold}
                     />
                   ))}
+                  {l.items.length === 0 && (
+                    <EmptyVideoLane left={scroll} width={view} dragging={drag !== null} />
+                  )}
                   {dropX !== null && (
                     <div
                       className="pointer-events-none absolute -inset-y-1 z-20 w-1 -translate-x-1/2 rounded-full bg-accent-fg"
@@ -305,7 +340,15 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
                     />
                   )}
                 </div>
-                <div className="relative" style={{ height: musicH }}>
+                <div className="relative rounded-md bg-tint/4" style={{ height: musicH }}>
+                  {doc.music.length === 0 && (
+                    <LaneHint left={scroll}>
+                      <HintButton icon={<Plus />} onClick={() => void pickMusic()}>
+                        Add music
+                      </HintButton>
+                      <span className="text-xs text-dim">Starts at the playhead</span>
+                    </LaneHint>
+                  )}
                   {doc.music.map((m) => (
                     <MusicBlock
                       key={m.id}
@@ -327,10 +370,56 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
   );
 }
 
-function LaneIcon({ height, children }: { height: number; children: React.ReactNode }) {
+function LaneName({ height, icon, children }: { height: number; icon: ReactNode; children: ReactNode }) {
   return (
-    <div className="grid w-full shrink-0 place-items-center [&_svg]:size-4" style={{ height }}>
+    <div
+      className="flex shrink-0 items-center gap-2 px-3 text-xs font-medium text-dim [&_svg]:size-4 [&_svg]:shrink-0"
+      style={{ height }}
+    >
+      {icon}
       {children}
+    </div>
+  );
+}
+
+/** A hint at the visible start of an empty track. It moves with the scroll so it stays in view. */
+function LaneHint({ left, children }: { left: number; children: ReactNode }) {
+  return (
+    <div
+      className="absolute inset-y-0 flex items-center gap-2 whitespace-nowrap"
+      style={{ left: left + 6 }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function HintButton({ icon, onClick, children }: { icon: ReactNode; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      data-block
+      onClick={onClick}
+      className="flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-xs font-medium text-ink transition-colors hover:border-solid hover:bg-tint/8 [&_svg]:size-3.5"
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+function EmptyVideoLane({ left, width, dragging }: { left: number; width: number; dragging: boolean }) {
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute inset-y-0 flex items-center justify-center gap-3 rounded-md border-2 border-dashed px-4 text-sm transition-colors",
+        dragging ? "border-accent-fg bg-accent-soft text-ink" : "border-line-strong text-dim",
+      )}
+      style={{ left, width: Math.max(0, width - 2) }}
+    >
+      <span className="truncate">
+        {dragging ? "Drop to add the clip here" : "Drag clips here from the Clips panel"}
+      </span>
     </div>
   );
 }
@@ -356,42 +445,37 @@ function Toolbar({
   const empty = useEditor((s) => s.doc.clips.length === 0);
   return (
     // Three columns: the edit tools sit in the middle, the zoom controls on the right.
-    <div className="grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-line px-2">
+    <div className="@container grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-line px-2">
       <div />
       <div className="flex items-center gap-1 rounded-lg bg-tint/6 p-1">
-        <IconButton
+        <Tool
           label="Split at playhead"
+          name="Split"
           shortcut="S"
-          className={EDIT_TOOL}
+          icon={<Scissors />}
           disabled={empty}
           onClick={() => {
             engineRef.current?.pause();
             split(usePlayback.getState().time);
           }}
-        >
-          <Scissors />
-        </IconButton>
-        <IconButton
+        />
+        <Tool
           label="Duplicate"
+          name="Duplicate"
           shortcut="Ctrl+D"
-          className={EDIT_TOOL}
+          icon={<Copy />}
           disabled={!selection}
           onClick={duplicate}
-        >
-          <Copy />
-        </IconButton>
-        <IconButton label="Delete" shortcut="Del" className={EDIT_TOOL} disabled={!selection} onClick={remove}>
-          <Trash2 />
-        </IconButton>
+        />
+        <Tool label="Delete" name="Delete" shortcut="Del" icon={<Trash2 />} disabled={!selection} onClick={remove} />
         <span className="mx-1 h-5 w-px bg-line-strong" />
-        <IconButton
+        <Tool
           label="Add text"
+          name="Text"
           shortcut="T"
-          className={EDIT_TOOL}
+          icon={<Type />}
           onClick={() => addText(usePlayback.getState().time)}
-        >
-          <Type />
-        </IconButton>
+        />
       </div>
       <div className="flex items-center justify-self-end gap-0.5">
       <IconButton label="Fit timeline" shortcut="Shift+Z" size="sm" onClick={onFit}>
@@ -417,8 +501,37 @@ function Toolbar({
   );
 }
 
-/** The main edit tools: larger than the zoom buttons and in full ink, so they read at a glance. */
-const EDIT_TOOL = "size-9 text-ink hover:bg-tint/12 [&_svg]:size-[18px]";
+/** A main edit tool: larger than the zoom buttons, in full ink, with its name when there is room. */
+function Tool({
+  label,
+  name,
+  shortcut,
+  icon,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  name: string;
+  shortcut: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tip label={label} shortcut={shortcut}>
+      <Button
+        variant="ghost"
+        aria-label={label}
+        icon={icon}
+        disabled={disabled}
+        onClick={onClick}
+        className="h-9 gap-1.5 px-2.5 text-ink hover:bg-tint/12 [&_svg]:size-[18px] @[720px]:pr-3.5"
+      >
+        <span className="hidden @[720px]:inline">{name}</span>
+      </Button>
+    </Tip>
+  );
+}
 
 const STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
 

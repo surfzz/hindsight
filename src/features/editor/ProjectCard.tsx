@@ -103,7 +103,7 @@ export function ProjectCard({ project, flat }: { project: ProjectSummary; flat?:
     >
       <div className="grid aspect-video w-20 shrink-0 place-items-center overflow-hidden rounded-md bg-field text-faint">
         {cover ? (
-          <img src={media.thumb(cover.token)} alt="" className="size-full object-cover" draggable={false} />
+          <img src={media.thumb(cover.token)} alt="" loading="lazy" decoding="async" className="size-full object-cover" draggable={false} />
         ) : (
           <Clapperboard className="size-5" />
         )}

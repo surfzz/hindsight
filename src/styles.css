@@ -257,6 +257,15 @@
 
 /* Accents that match the surface (black on a dark theme, white on a light one): the main Home
    button is filled with the accent's text colour instead, so it still stands out as the main action. */
+/* A pressed icon button sits on a see-through panel over the gradient, where the accent alone
+   is a little faint. Only its icon colour moves, a step lighter or darker; the accent stays. */
+[data-theme="gradient"]:not([data-scheme="light"]) .is-on {
+  color: color-mix(in oklab, var(--accent-fg) 72%, white);
+}
+[data-theme="gradient"][data-scheme="light"] .is-on {
+  color: color-mix(in oklab, var(--accent-fg) 85%, black);
+}
+
 [data-accent="black"]:not([data-scheme="light"]) .hero-primary {
   background-color: var(--accent-fg);
   color: #0c0d0f;
@@ -513,6 +522,12 @@
   to {
     opacity: 0.45;
   }
+}
+
+/* While the window is in the background (a game has focus), hold the looping
+   decorations still so they cost no frames. One-shot entrances keep running. */
+html[data-idle] :is(.animate-halo, .animate-ripple, .animate-breathe, .animate-pulse-dot, .animate-pulse, .animate-spin, .skeleton) {
+  animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
