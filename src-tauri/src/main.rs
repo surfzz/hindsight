@@ -18,6 +18,7 @@ mod ocr;
 mod overlay;
 mod paths;
 mod perf;
+mod replace;
 mod shrink;
 mod sound;
 mod startup;

@@ -50,6 +50,14 @@ pub struct RenderedText {
     pub h: f64,
 }
 
+/// An animated picture decoded once, at the export size and frame rate,
+/// into a lossless file that the export can loop.
+#[derive(Debug, Clone)]
+pub struct LoopedPicture {
+    pub id: String,
+    pub file: PathBuf,
+}
+
 pub fn output_fps(doc: &ProjectDoc, s: &ExportSettings) -> f64 {
     if doc.motion_blur.enabled {
         return doc.motion_blur.fps.clamp(24, 60) as f64;
@@ -240,6 +248,7 @@ pub fn plan(
     doc: &ProjectDoc,
     s: &ExportSettings,
     texts: &[RenderedText],
+    pictures: &[LoopedPicture],
     encoder: &Encoder,
     out: &Path,
 ) -> Result<Plan> {
@@ -444,6 +453,65 @@ pub fn plan(
         alast = "agend".into();
     }
 
+    // Pictures sit on the video and under the text. An animated one comes
+    // in already decoded at the export rate (see `run`) and loops for as
+    // long as its timeline item lasts.
+    for (n, o) in doc.images.iter().enumerate() {
+        let start = o.start.max(0.0);
+        let length = o.duration.min(total - start);
+        if length <= 0.02 || o.opacity <= 0.001 {
+            continue;
+        }
+        let (x, y, w, h) = o.rect(fw, fh);
+        let looped = pictures.iter().find(|p| p.id == o.id);
+        let mut f = match looped {
+            Some(p) => {
+                a.extend(args(["-stream_loop", "-1", "-i"]));
+                a.push(p.file.to_string_lossy().into_owned());
+                let input = inputs;
+                inputs += 1;
+                format!(
+                    "[{input}:v:0]format=rgba,trim=start={}:duration={},setpts=PTS-STARTPTS",
+                    num(o.offset.max(0.0)),
+                    num(length)
+                )
+            }
+            None => {
+                a.extend(args(["-i", &o.path]));
+                let input = inputs;
+                inputs += 1;
+                format!(
+                    "[{input}:v:0]format=rgba,scale={w}:{h}:flags=bicubic,loop=loop=-1:size=1:start=0,\
+                     setpts=N/({rate})/TB,fps={rate},trim=duration={}",
+                    num(length)
+                )
+            }
+        };
+        if o.opacity < 0.999 {
+            let _ = write!(f, ",colorchannelmixer=aa={}", num(o.opacity));
+        }
+        let fade = o.fade.min(length / 2.0);
+        if fade > 0.01 {
+            let _ = write!(
+                f,
+                ",fade=t=in:st=0:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1",
+                num(fade),
+                num(length - fade),
+                num(fade)
+            );
+        }
+        let _ = write!(
+            f,
+            ",setpts=PTS+{}/TB[p{n}];[{vlast}][p{n}]overlay=x={x}:y={y}:eof_action=pass:\
+             enable='between(t,{},{})'[vp{n}];",
+            num(start),
+            num(start),
+            num(start + length)
+        );
+        graph += &f;
+        vlast = format!("vp{n}");
+    }
+
     for (n, t) in texts.iter().enumerate() {
         let Some(o) = doc.texts.iter().find(|o| o.id == t.id) else {
             continue;
@@ -630,7 +698,8 @@ pub fn run(
     mut on_progress: impl FnMut(f64, Progress),
 ) -> Result<Encoder> {
     let sources = doc.clips.iter().map(|c| &c.path);
-    for path in sources.chain(doc.music.iter().map(|m| &m.path)) {
+    let sources = sources.chain(doc.music.iter().map(|m| &m.path));
+    for path in sources.chain(doc.images.iter().map(|i| &i.path)) {
         if !Path::new(path).is_file() {
             bail!("A source file is missing: {path}");
         }
@@ -642,8 +711,90 @@ pub fn run(
     name.push(".part");
     let part = out.with_file_name(name);
 
+    let pictures = loop_pictures(tools, doc, s, &part, cancel);
+    let pictures = match pictures {
+        Ok(p) => p,
+        Err(e) => {
+            remove_pictures(&part, doc.images.len());
+            return Err(e);
+        }
+    };
+    let result = encode(tools, doc, s, texts, &pictures, out, &part, cancel, &mut on_progress);
+    remove_pictures(&part, doc.images.len());
+    result
+}
+
+fn picture_file(part: &Path, n: usize) -> PathBuf {
+    let mut name = part.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".pic{n}.mkv"));
+    part.with_file_name(name)
+}
+
+fn remove_pictures(part: &Path, count: usize) {
+    for n in 0..count {
+        let _ = std::fs::remove_file(picture_file(part, n));
+    }
+}
+
+/// Decodes each animated picture once, scaled to its size in the frame and
+/// at the export frame rate, so the GIF's own frame delays are kept and the
+/// export only has to loop a small lossless file.
+fn loop_pictures(
+    tools: &Tools,
+    doc: &ProjectDoc,
+    s: &ExportSettings,
+    part: &Path,
+    cancel: &CancelToken,
+) -> Result<Vec<LoopedPicture>> {
+    let (fw, fh) = doc.frame_size(s.resolution);
+    let rate = num(output_fps(doc, s));
+    let mut out = Vec::new();
+    for (n, o) in doc.images.iter().enumerate() {
+        if !o.animated || o.duration <= 0.02 || o.opacity <= 0.001 {
+            continue;
+        }
+        let (_, _, w, h) = o.rect(fw, fh);
+        let file = picture_file(part, n);
+        let mut a = args(["-v", "error", "-y", "-nostats", "-progress", "pipe:1", "-i", &o.path]);
+        a.extend(args([
+            "-vf",
+            &format!("format=rgba,scale={w}:{h}:flags=bicubic,fps={rate},format=bgra"),
+            "-an",
+            "-c:v",
+            "ffv1",
+            "-f",
+            "matroska",
+        ]));
+        a.push(file.to_string_lossy().into_owned());
+        if let Err(e) = run_with_progress(&tools.ffmpeg, &a, cancel, |_| {}) {
+            if cancel.is_cancelled() {
+                return Err(e);
+            }
+            bail!("Could not read the picture {}: {e}", o.path);
+        }
+        out.push(LoopedPicture {
+            id: o.id.clone(),
+            file,
+        });
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode(
+    tools: &Tools,
+    doc: &ProjectDoc,
+    s: &ExportSettings,
+    texts: &[RenderedText],
+    pictures: &[LoopedPicture],
+    out: &Path,
+    part: &Path,
+    cancel: &CancelToken,
+    on_progress: &mut impl FnMut(f64, Progress),
+) -> Result<Encoder> {
+    let part = part.to_path_buf();
     let mut attempt = |encoder: Encoder| -> Result<()> {
-        let plan = plan(doc, s, texts, &encoder, &part)?;
+        let plan = plan(doc, s, texts, pictures, &encoder, &part)?;
         log::info!("export {} with {}", out.display(), encoder.name);
         run_with_progress(&tools.ffmpeg, &plan.args, cancel, |p| {
             on_progress((p.seconds / plan.duration).clamp(0.0, 1.0), p)
@@ -708,6 +859,7 @@ mod tests {
             clips,
             texts: vec![],
             music: vec![],
+            images: vec![],
             master_volume: 1.0,
             motion_blur: Default::default(),
         }
@@ -850,13 +1002,63 @@ mod tests {
         assert!((d.video_end() - 5.5).abs() < 1e-9);
         assert!((d.duration() - 9.0).abs() < 1e-9);
         let enc = encoders::software(Codec::H264);
-        let p = plan(&d, &settings(720, 30), &[], &enc, Path::new("o.mp4")).unwrap();
+        let p = plan(&d, &settings(720, 30), &[], &[], &enc, Path::new("o.mp4")).unwrap();
         assert!((p.duration - 9.0).abs() < 1e-9);
         let at = p.args.iter().position(|x| x == "-filter_complex").unwrap();
         let graph = &p.args[at + 1];
         assert!(graph.contains("color=c=black:s=1280x720:r=30.00000:d=1.50000"), "{graph}");
         assert!(graph.contains("d=3.50000"), "{graph}");
         assert!(graph.contains("[m0]amix"), "{graph}");
+    }
+
+    fn picture(id: &str, animated: bool) -> crate::project::ImageOverlay {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "path": format!("{id}.gif"), "start": 1.0, "duration": 6.0,
+            "in": 0.25, "animated": animated, "opacity": 0.5, "fade": 0.5
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pictures_go_over_the_video_and_under_the_text() {
+        let mut d = doc(vec![clip("a", 4.0)]);
+        d.images.push(picture("still", false));
+        d.images.push(picture("gif", true));
+        d.texts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "t", "text": "hi", "start": 0.0, "duration": 2.0
+            }))
+            .unwrap(),
+        );
+        let texts = [RenderedText {
+            id: "t".into(),
+            image: "t.png".into(),
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.1,
+        }];
+        let looped = [LoopedPicture {
+            id: "gif".into(),
+            file: "gif.mkv".into(),
+        }];
+        let enc = encoders::software(Codec::H264);
+        let p = plan(&d, &settings(720, 30), &texts, &looped, &enc, Path::new("o.mp4")).unwrap();
+        // The picture runs past the clip, so the export lasts until it ends.
+        assert!((p.duration - 7.0).abs() < 1e-9);
+        let loop_at = p.args.iter().position(|x| x == "-stream_loop").unwrap();
+        assert_eq!(p.args[loop_at + 3], "gif.mkv");
+        assert!(p.args.iter().any(|x| x == "still.gif"));
+        let at = p.args.iter().position(|x| x == "-filter_complex").unwrap();
+        let graph = &p.args[at + 1];
+        // A still is held for its length; the animation starts at its in point.
+        assert!(graph.contains("loop=loop=-1:size=1"), "{graph}");
+        assert!(graph.contains("trim=start=0.25000:duration=6.00000"), "{graph}");
+        assert!(graph.contains("colorchannelmixer=aa=0.50000"), "{graph}");
+        assert!(graph.contains("enable='between(t,1.00000,7.00000)'[vp1]"), "{graph}");
+        let pictures = graph.find("[vp1]").unwrap();
+        let text = graph.find("[vt0]").unwrap();
+        assert!(pictures < text, "{graph}");
     }
 
     #[test]

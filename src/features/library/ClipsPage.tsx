@@ -7,8 +7,12 @@ import {
   Folder,
   FolderPlus,
   Gamepad2,
+  Grid2x2,
+  Grid3x3,
   Import,
+  Layers,
   Plus,
+  Square,
   Star,
   Trash2,
   X,
@@ -18,7 +22,7 @@ import { useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactN
 import { attempt, useApp } from "@/app/store";
 import { Button, IconButton } from "@/components/ui/button";
 import { confirm, prompt } from "@/components/ui/dialog";
-import { SearchInput, Select } from "@/components/ui/form";
+import { SearchInput, Segmented, Select } from "@/components/ui/form";
 import { Menu } from "@/components/ui/menu";
 import { EmptyState } from "@/components/ui/misc";
 import { api } from "@/lib/api";
@@ -39,7 +43,7 @@ import {
   setFavorite,
 } from "./actions";
 import { ClipCardSkeleton } from "./ClipCard";
-import { ClipGrid } from "./ClipGrid";
+import { ClipGrid, type CardSize, type Section } from "./ClipGrid";
 
 type Scope = "all" | "clips" | "imports" | "exports" | "favorites" | `c${number}`;
 
@@ -60,11 +64,117 @@ const sorts: { value: ClipSort; label: string }[] = [
   { value: "largest", label: "Largest" },
 ];
 
+type Grouping = "none" | "day" | "game";
+
+const groupings: { value: Grouping; label: string }[] = [
+  { value: "none", label: "No groups" },
+  { value: "day", label: "By day" },
+  { value: "game", label: "By game" },
+];
+
+/** The library's view, kept between visits and restarts. Search is not kept. */
+type View = { scope: Scope; game: string; sort: ClipSort; group: Grouping; size: CardSize };
+const VIEW_KEY = "hindsight.library.view";
+const DEFAULT_VIEW: View = { scope: "all", game: "", sort: "newest", group: "day", size: "medium" };
+
+function loadView(): View {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "{}") as Partial<View>;
+    const v = { ...DEFAULT_VIEW, ...raw };
+    return {
+      scope: /^(all|clips|imports|exports|favorites|c\d+)$/.test(String(v.scope)) ? v.scope : "all",
+      game: typeof v.game === "string" ? v.game : "",
+      sort: sorts.some((x) => x.value === v.sort) ? v.sort : "newest",
+      group: groupings.some((x) => x.value === v.group) ? v.group : "day",
+      size: v.size === "small" || v.size === "large" ? v.size : "medium",
+    };
+  } catch {
+    return DEFAULT_VIEW;
+  }
+}
+
+function useView() {
+  const [view, setView] = useState(loadView);
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    } catch {
+      // Private storage full or blocked: the view just isn't kept.
+    }
+  }, [view]);
+  const set =
+    <K extends keyof View>(k: K) =>
+    (v: View[K]) =>
+      setView((prev) => ({ ...prev, [k]: v }));
+  return [view, set] as const;
+}
+
+const DAY_MS = 86_400_000;
+
+function dayStart(ms: number) {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function dayLabel(start: number) {
+  const today = dayStart(Date.now());
+  if (start === today) return "Today";
+  if (start === dayStart(today - DAY_MS / 2)) return "Yesterday";
+  const d = new Date(start);
+  if (start > today - 6 * DAY_MS) return d.toLocaleDateString(undefined, { weekday: "long" });
+  return d.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "long",
+    day: "numeric",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
+
+/**
+ * Puts the clips into headed groups. By day, the days follow the sort when it is by date and
+ * run newest first otherwise; by game, games go A to Z with clips without a game last. Inside a
+ * group the chosen sort holds. Returns the clips in the order they are shown.
+ */
+function group(list: Clip[], by: Grouping, sort: ClipSort): { ordered: Clip[]; sections?: Section[] } {
+  if (by === "none" || list.length === 0) return { ordered: list };
+  const buckets = new Map<string, Clip[]>();
+  const keyOf = (c: Clip) => (by === "day" ? String(dayStart(c.createdAt)) : (c.game ?? ""));
+  for (const c of list) {
+    const k = keyOf(c);
+    const b = buckets.get(k);
+    if (b) b.push(c);
+    else buckets.set(k, [c]);
+  }
+  let keys = [...buckets.keys()];
+  if (by === "day") {
+    if (sort !== "newest" && sort !== "oldest") keys.sort((a, b) => Number(b) - Number(a));
+  } else {
+    keys.sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b, undefined, { sensitivity: "base" })));
+  }
+  const ordered: Clip[] = [];
+  const sections: Section[] = [];
+  for (const k of keys) {
+    const clips = buckets.get(k)!;
+    const total = clips.reduce((n, c) => n + c.size, 0);
+    sections.push({
+      key: `${by}-${k}`,
+      label: by === "day" ? dayLabel(Number(k)) : k || "No game",
+      detail: `${plural(clips.length, "clip")} · ${bytes(total)}`,
+      from: ordered.length,
+      count: clips.length,
+    });
+    ordered.push(...clips);
+  }
+  return { ordered, sections };
+}
+
 export function ClipsPage() {
-  const [scope, setScope] = useState<Scope>("all");
+  const [view, setView] = useView();
+  const { scope, game, sort } = view;
+  const setScope = setView("scope");
+  const setGame = setView("game");
+  const setSort = setView("sort");
   const [search, setSearch] = useState("");
-  const [game, setGame] = useState("");
-  const [sort, setSort] = useState<ClipSort>("newest");
   const [selection, setSelection] = useState<Set<number>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const [dropping, setDropping] = useState(false);
@@ -83,7 +193,10 @@ export function ClipsPage() {
     game: game || null,
     sort,
   });
-  const list = useMemo(() => clips ?? [], [clips]);
+  const { ordered: list, sections } = useMemo(
+    () => group(clips ?? [], view.group, sort),
+    [clips, view.group, sort],
+  );
   const selected = useMemo(() => list.filter((c) => selection.has(c.id)), [list, selection]);
 
   const open = useCallback(
@@ -116,6 +229,15 @@ export function ClipsPage() {
   );
 
   useEffect(() => setSelection(new Set()), [scope, term, game]);
+
+  // A kept collection or game that is gone falls back to everything.
+  const { isSuccess: haveCollections } = useCollections();
+  useEffect(() => {
+    if (collection !== null && haveCollections && !collections.some((c) => c.id === collection)) setScope("all");
+  }, [collection, collections, haveCollections, setScope]);
+  useEffect(() => {
+    if (game && stats && !stats.games.includes(game)) setGame("");
+  }, [game, stats, setGame]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -244,6 +366,25 @@ export function ClipsPage() {
             icon={<ArrowDownUp />}
             className="w-32 shrink-0"
           />
+          <Select
+            label="Group"
+            value={view.group}
+            onChange={setView("group")}
+            options={groupings}
+            icon={<Layers />}
+            className="w-34 shrink-0"
+          />
+          <Segmented
+            label="Thumbnail size"
+            className="shrink-0"
+            value={view.size}
+            onChange={setView("size")}
+            options={[
+              { value: "small", label: <Grid3x3 />, title: "Small thumbnails" },
+              { value: "medium", label: <Grid2x2 />, title: "Medium thumbnails" },
+              { value: "large", label: <Square />, title: "Large thumbnails" },
+            ]}
+          />
           <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-line-strong" />
           <Button icon={<Import />} className="shrink-0" onClick={() => void importVideos()}>
             Import
@@ -294,7 +435,15 @@ export function ClipsPage() {
               </EmptyState>
             )
           ) : (
-            <ClipGrid clips={list} selection={selection} onOpen={open} onToggle={toggle} />
+            <ClipGrid
+              clips={list}
+              sections={sections}
+              size={view.size}
+              scrollKey={`${scope}|${game}|${sort}|${view.group}|${term}`}
+              selection={selection}
+              onOpen={open}
+              onToggle={toggle}
+            />
           )}
         </div>
 

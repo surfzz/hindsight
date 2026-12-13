@@ -6,7 +6,7 @@ import { attempt } from "@/app/store";
 import { Button } from "@/components/ui/button";
 import { Segmented, Slider } from "@/components/ui/form";
 import { api } from "@/lib/api";
-import type { OverlayPicture as Picture, Settings } from "@/lib/types";
+import type { OverlayPicture as Picture, PicturePreview, Settings } from "@/lib/types";
 import { Group, Row, Toggle, useSettings } from "./parts";
 
 const DEFAULT: Picture = {
@@ -28,7 +28,7 @@ const SPOTS: { value: Picture["position"]; label: string }[] = [
   { value: "custom", label: "Custom" },
 ];
 
-const EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const EXTENSIONS = ["png", "apng", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 /** The same placement the capture pipeline uses, in percent of a 16:9 frame. */
 export function placement(p: Picture, ratio: number, aspect = 16 / 9) {
@@ -48,11 +48,25 @@ export function placement(p: Picture, ratio: number, aspect = 16 / 9) {
   };
 }
 
+/** Says what capture keeps of a moving picture, and when it had to be made smaller to stay light. */
+function moving(image: PicturePreview) {
+  const m = image.moving;
+  if (!m) return "";
+  const seconds = Number((m.loopMs / 1000).toFixed(2));
+  const frames = `Moving picture: ${m.frames} frame${m.frames === 1 ? "" : "s"}, ${seconds} s loop.`;
+  const longest = Math.max(image.width, image.height);
+  const kept = Math.max(m.keptWidth, m.keptHeight);
+  if (kept >= longest) return frames;
+  // Up to 1024 pixels is the usual limit; anything smaller keeps all frames in memory.
+  const why = kept < Math.min(longest, 1024) - 1 ? ` so all frames fit in ${Math.ceil(m.megabytes)} MB` : "";
+  return `${frames} Kept at ${m.keptWidth}×${m.keptHeight}${why}.`;
+}
+
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-function Preview({ p, image, onMove }: { p: Picture; image?: { dataUrl: string; width: number; height: number }; onMove: (x: number, y: number) => void }) {
+function Preview({ p, image, onMove }: { p: Picture; image?: PicturePreview; onMove: (x: number, y: number) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const move = (e: PointerEvent) => {
@@ -179,10 +193,15 @@ export function OverlayPicture() {
                     Can't use this picture: {problem}. New clips are saved without it until you choose another.
                   </span>
                 </p>
+              ) : image?.moving ? (
+                <p className="text-sm text-dim">
+                  {moving(image)} It keeps moving in your clips, even when the game picture stands still. Drag in the
+                  preview to place it anywhere.
+                </p>
               ) : (
                 <p className="text-sm text-dim">
-                  PNG transparency is kept. Large pictures are made smaller once, when they load. Drag in the preview
-                  to place it anywhere.
+                  Transparency is kept, and animated GIF, PNG and WebP pictures move. Large pictures are made smaller
+                  once, when they load. Drag in the preview to place it anywhere.
                 </p>
               )}
               <div>

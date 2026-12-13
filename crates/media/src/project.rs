@@ -13,6 +13,9 @@ pub struct ProjectDoc {
     pub texts: Vec<TextOverlay>,
     #[serde(default)]
     pub music: Vec<MusicClip>,
+    /// Pictures and animated GIFs on top of the video. Older projects have none.
+    #[serde(default)]
+    pub images: Vec<ImageOverlay>,
     #[serde(default = "one")]
     pub master_volume: f64,
     #[serde(default)]
@@ -249,6 +252,59 @@ pub struct MusicClip {
     pub source_duration: f64,
 }
 
+/// A picture on top of the video: a still image, or an animated GIF, WebP or
+/// PNG that loops for as long as it stays on the timeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageOverlay {
+    pub id: String,
+    pub path: String,
+    pub start: f64,
+    pub duration: f64,
+    /// How far into the animation it starts, in seconds. Trimming the start moves it.
+    #[serde(rename = "in", default)]
+    pub offset: f64,
+    /// The centre of the picture, as a share of the frame.
+    #[serde(default = "half")]
+    pub x: f64,
+    #[serde(default = "half")]
+    pub y: f64,
+    /// The width of the picture as a share of the frame width.
+    #[serde(default = "quarter")]
+    pub size: f64,
+    /// Width divided by height of the picture itself.
+    #[serde(default = "one")]
+    pub aspect: f64,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub fade: f64,
+    /// More than one frame: the export decodes and loops it.
+    #[serde(default)]
+    pub animated: bool,
+}
+
+impl ImageOverlay {
+    /// Where the picture sits in a frame of `fw` by `fh` pixels: left, top, width, height.
+    pub fn rect(&self, fw: u32, fh: u32) -> (i64, i64, i64, i64) {
+        let w = (self.size.clamp(0.005, 4.0) * fw as f64).round().max(2.0);
+        let h = (w / self.aspect.clamp(0.02, 50.0)).round().max(2.0);
+        let even = |v: f64| ((v / 2.0).round() as i64 * 2).max(2);
+        let (w, h) = (even(w), even(h));
+        let x = (self.x * fw as f64 - w as f64 / 2.0).round() as i64;
+        let y = (self.y * fh as f64 - h as f64 / 2.0).round() as i64;
+        (x, y, w, h)
+    }
+}
+
+fn half() -> f64 {
+    0.5
+}
+
+fn quarter() -> f64 {
+    0.25
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -295,8 +351,10 @@ impl ProjectDoc {
     pub fn duration(&self) -> f64 {
         let texts = self.texts.iter().map(|t| t.start.max(0.0) + t.duration.max(0.0));
         let music = self.music.iter().map(|m| m.start.max(0.0) + m.duration.max(0.0));
+        let images = self.images.iter().map(|m| m.start.max(0.0) + m.duration.max(0.0));
         texts
             .chain(music)
+            .chain(images)
             .fold(self.video_end(), f64::max)
             .max(0.0)
     }
@@ -344,6 +402,26 @@ impl ProjectDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_projects_load_without_pictures() {
+        let doc: ProjectDoc = serde_json::from_str(r#"{"clips":[],"texts":[],"music":[]}"#).unwrap();
+        assert!(doc.images.is_empty());
+    }
+
+    #[test]
+    fn a_picture_fills_its_defaults_and_counts_toward_the_length() {
+        let doc: ProjectDoc = serde_json::from_str(
+            r#"{"images":[{"id":"a","path":"x.gif","start":2,"duration":3}]}"#,
+        )
+        .unwrap();
+        let p = &doc.images[0];
+        assert_eq!((p.x, p.y, p.size, p.opacity, p.offset), (0.5, 0.5, 0.25, 1.0, 0.0));
+        assert!(!p.animated);
+        assert!((doc.duration() - 5.0).abs() < 1e-9);
+        // A square picture a quarter of a 1920 wide frame, centred.
+        assert_eq!(p.rect(1920, 1080), (720, 300, 480, 480));
+    }
 
     #[test]
     fn desktop_and_microphone_are_found_in_two_and_three_tracks() {

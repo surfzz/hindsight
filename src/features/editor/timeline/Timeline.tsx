@@ -1,5 +1,6 @@
 import {
   Copy,
+  ImageIcon,
   Maximize2,
   Minus,
   Music,
@@ -28,11 +29,11 @@ import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { clamp } from "@/lib/format";
 import { isTyping, useLatest, useSize } from "@/lib/hooks";
-import { pickMusic } from "../model/add";
+import { pickMusic, pickPictures } from "../model/add";
 import { arrange, clipGap, layout, placeClips, type Placed } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import type { PreviewEngine } from "../preview/engine";
-import { ClipBlock, GapMark, MusicBlock, TextBlock, track, type Snap } from "./blocks";
+import { ClipBlock, GapMark, ImageBlock, MusicBlock, TextBlock, track, type Snap } from "./blocks";
 import { LANE } from "./constants";
 
 /** The track names on the left. */
@@ -80,7 +81,10 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
   const width = Math.max(view, end * zoom + view * 0.4);
   const textRows = useMemo(() => rows(doc.texts), [doc.texts]);
   const musicRows = useMemo(() => rows(doc.music), [doc.music]);
+  const images = doc.images ?? [];
+  const imageRows = useMemo(() => rows(images), [images]);
   const textH = textRows.count * (LANE.text + 3) - 3;
+  const imageH = imageRows.count * (LANE.image + 3) - 3;
   const musicH = musicRows.count * (LANE.music + 3) - 3;
 
   const fit = useCallback(() => {
@@ -196,7 +200,7 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
     for (const i of all.items) {
       if (!skip.has(i.clip.id) && i.index < beforeIndex) points.push(i.start, i.end);
     }
-    for (const x of [...d.texts, ...d.music]) {
+    for (const x of [...d.texts, ...(d.images ?? []), ...d.music]) {
       if (!skip.has(x.id)) points.push(x.start, x.start + x.duration);
     }
     return (t) => {
@@ -330,6 +334,9 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
             <LaneName height={textH} icon={<Type />}>
               Text
             </LaneName>
+            <LaneName height={imageH} icon={<ImageIcon />}>
+              Pictures
+            </LaneName>
             <LaneName height={LANE.video} icon={<Video />}>
               Video
             </LaneName>
@@ -347,7 +354,7 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
               scrub(e);
             }}
           >
-            <div ref={content} className="relative min-h-full" style={{ width }}>
+            <div ref={content} data-timeline className="relative min-h-full" style={{ width }}>
               <Ruler zoom={zoom} scroll={scroll} width={view} />
               <div className="flex flex-col" style={{ gap: GAP, paddingTop: GAP }}>
                 <div className="relative rounded-md bg-tint/4" style={{ height: textH }}>
@@ -368,6 +375,28 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
                       zoom={zoom}
                       row={textRows.of.get(t.id) ?? 0}
                       selected={selection?.kind === "text" && selection.id === t.id}
+                      snapper={snapper}
+                    />
+                  ))}
+                </div>
+                <div className="relative rounded-md bg-tint/4" style={{ height: imageH }}>
+                  {images.length === 0 && (
+                    <LaneHint left={scroll}>
+                      <HintButton icon={<Plus />} onClick={() => void pickPictures()}>
+                        Add picture or GIF
+                      </HintButton>
+                      <span className="text-xs text-dim">
+                        or press <Kbd>P</Kbd>, or drop one from Explorer
+                      </span>
+                    </LaneHint>
+                  )}
+                  {images.map((im) => (
+                    <ImageBlock
+                      key={im.id}
+                      image={im}
+                      zoom={zoom}
+                      row={imageRows.of.get(im.id) ?? 0}
+                      selected={selection?.kind === "image" && selection.id === im.id}
                       snapper={snapper}
                     />
                   ))}
@@ -550,6 +579,7 @@ function Toolbar({
           icon={<Type />}
           onClick={() => addText(usePlayback.getState().time)}
         />
+        <Tool label="Add picture or GIF" name="Picture" shortcut="P" icon={<ImageIcon />} onClick={() => void pickPictures()} />
       </div>
       <div className="flex items-center justify-self-end gap-0.5">
       <IconButton label="Fit timeline" shortcut="Shift+Z" size="sm" onClick={onFit}>

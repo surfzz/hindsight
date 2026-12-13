@@ -252,17 +252,43 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
     )?;
     println!("{}", serde_json::to_string(rec.info()).unwrap_or_default());
     if let Some(file) = get("--picture") {
-        let image = hindsight_engine::picture::load(std::path::Path::new(&file), hindsight_engine::picture::MAX_SIDE)?;
-        println!("picture: {}x{}", image.width, image.height);
-        rec.set_picture(Some(hindsight_engine::picture::overlay(
-            Arc::new(image),
-            &get("--picture-at").unwrap_or_else(|| "bottom-right".into()),
-            num("--picture-x", 0.5) as f32,
-            num("--picture-y", 0.5) as f32,
-            num("--picture-size", 12.0) as f32,
-            num("--picture-opacity", 1.0) as f32,
-            num("--picture-margin", 2.0) as f32,
-        )));
+        use hindsight_engine::picture;
+        let path = std::path::Path::new(&file);
+        // A moving picture needs FFmpeg, given with --ffmpeg or found on PATH like the app finds it.
+        let ffmpeg = get("--ffmpeg").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("ffmpeg.exe"));
+        let started = std::time::Instant::now();
+        let frames = picture::load_animation(path, &ffmpeg, picture::MAX_SIDE)?.map(Arc::new);
+        let image = match &frames {
+            Some(a) => {
+                println!(
+                    "picture: moving, {} frames, {} ms loop, {}x{}, {:.1} MB, read in {} ms",
+                    a.len(),
+                    a.loop_ms(),
+                    a.frames[0].width,
+                    a.frames[0].height,
+                    a.bytes() as f64 / 1048576.0,
+                    started.elapsed().as_millis()
+                );
+                a.frames[0].clone()
+            }
+            None => {
+                let image = picture::load(path, picture::MAX_SIDE)?;
+                println!("picture: {}x{}", image.width, image.height);
+                Arc::new(image)
+            }
+        };
+        rec.set_moving_picture(
+            Some(picture::overlay(
+                image,
+                &get("--picture-at").unwrap_or_else(|| "bottom-right".into()),
+                num("--picture-x", 0.5) as f32,
+                num("--picture-y", 0.5) as f32,
+                num("--picture-size", 12.0) as f32,
+                num("--picture-opacity", 1.0) as f32,
+                num("--picture-margin", 2.0) as f32,
+            )),
+            frames,
+        );
     }
     // A folder of input overlay pictures, shown one after another while recording, like the app
     // hands the capture a new picture whenever a key or the mouse changes.

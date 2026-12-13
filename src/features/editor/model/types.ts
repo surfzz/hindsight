@@ -119,6 +119,31 @@ export interface MusicClip {
   fadeOut: number;
 }
 
+/** A picture or animated GIF on top of the video. */
+export interface ImageOverlay {
+  id: string;
+  path: string;
+  name: string;
+  start: number;
+  duration: number;
+  /** Where in the animation the item starts, in seconds. */
+  in: number;
+  /** Centre of the picture, as a share of the frame. */
+  x: number;
+  y: number;
+  /** Width as a share of the frame width. */
+  size: number;
+  /** Width divided by height of the picture itself. */
+  aspect: number;
+  opacity: number;
+  fade: number;
+  animated: boolean;
+  /** Length of one pass of the animation, in seconds (0 for a still). */
+  loop: number;
+}
+
+export const PICTURE_EXTENSIONS = ["gif", "png", "apng", "jpg", "jpeg", "webp", "bmp"];
+
 export interface Doc {
   version: 1;
   aspect: Aspect;
@@ -128,6 +153,7 @@ export interface Doc {
   clips: TimelineClip[];
   texts: TextOverlay[];
   music: MusicClip[];
+  images: ImageOverlay[];
 }
 
 export const TRANSITIONS: { value: TransitionType; label: string }[] = [
@@ -163,6 +189,7 @@ export function emptyDoc(): Doc {
     clips: [],
     texts: [],
     music: [],
+    images: [],
   };
 }
 
@@ -201,5 +228,17 @@ export function normalize(raw: unknown): Doc {
     motionBlur: { ...NO_BLUR, ...(d.motionBlur ?? {}) },
     texts: d.texts ?? [],
     music: d.music ?? [],
+    images: (d.images ?? []).map((i) => ({
+      ...i,
+      in: i.in ?? 0,
+      x: i.x ?? 0.5,
+      y: i.y ?? 0.5,
+      size: i.size ?? 0.25,
+      aspect: i.aspect || 1,
+      opacity: i.opacity ?? 1,
+      fade: i.fade ?? 0,
+      animated: i.animated ?? false,
+      loop: i.loop ?? 0,
+    })),
   };
 }

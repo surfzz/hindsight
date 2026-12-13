@@ -23,6 +23,9 @@ import { ExportDialog } from "@/features/export/ExportDialog";
 import { cn } from "@/lib/cn";
 import { clamp } from "@/lib/format";
 import { isTyping, useProjects, useSize } from "@/lib/hooks";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { addDropped, pickPictures } from "./model/add";
+import { layout } from "./model/layout";
 import { useEditor, usePlayback } from "./model/store";
 import type { Aspect } from "./model/types";
 import { DragGhost, MediaPanel } from "./panels/MediaPanel";
@@ -167,6 +170,8 @@ function Workspace() {
     return () => void useEditor.getState().flush();
   }, []);
 
+  const dropping = useExplorerDrop();
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e) || exporting || useApp.getState().viewer) return;
@@ -193,6 +198,7 @@ function Workspace() {
               s.splitAt(t);
             },
             t: () => s.addText(t),
+            p: () => void pickPictures(),
             m: () => {
               if (s.selection?.kind === "clip") {
                 const c = s.doc.clips.find((x) => x.id === s.selection?.id);
@@ -257,9 +263,71 @@ function Workspace() {
         <Timeline engineRef={engineRef} />
       </div>
       <DragGhost />
+      {dropping && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center">
+          <span className="rounded-lg bg-raised px-3 py-2 text-sm text-ink shadow-xl shadow-shade/50">
+            {dropping}
+          </span>
+        </div>
+      )}
       {exporting && <ExportDialog onClose={() => setExporting(false)} />}
     </div>
   );
+}
+
+/**
+ * Files dragged in from Explorer. Over the preview, pictures land where
+ * they are dropped; over the timeline, everything starts at the pointer and
+ * videos go between the clips there. Anywhere else, the playhead is used.
+ * Returns a hint to show while files are over the window.
+ */
+function useExplorerDrop() {
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    const target = (px: number, py: number) => {
+      const k = window.devicePixelRatio || 1;
+      const x = px / k;
+      const y = py / k;
+      const under = document.elementFromPoint(x, y);
+      const frame = under?.closest<HTMLElement>("[data-frame]");
+      const timeline = under?.closest<HTMLElement>("[data-timeline]");
+      const now = usePlayback.getState().time;
+      if (frame) {
+        const r = frame.getBoundingClientRect();
+        return { place: "frame" as const, t: now, point: { x: (x - r.left) / r.width, y: (y - r.top) / r.height } };
+      }
+      if (timeline) {
+        const r = timeline.getBoundingClientRect();
+        const t = Math.max(0, (x - r.left) / useEditor.getState().zoom);
+        const items = layout(useEditor.getState().doc).items;
+        const i = items.findIndex((it) => t < it.start + it.duration / 2);
+        return { place: "timeline" as const, t, index: i >= 0 ? i : undefined };
+      }
+      return { place: "elsewhere" as const, t: now };
+    };
+    const stop = getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "leave") {
+        setHint(null);
+        return;
+      }
+      const at = target(p.position.x, p.position.y);
+      if (p.type === "enter" || p.type === "over") {
+        setHint(
+          at.place === "frame"
+            ? "Drop to place pictures and GIFs here"
+            : at.place === "timeline"
+              ? "Drop to add at this point on the timeline"
+              : "Drop to add at the playhead",
+        );
+        return;
+      }
+      setHint(null);
+      if (p.type === "drop" && p.paths.length) void addDropped(p.paths, at);
+    });
+    return () => void stop.then((fn) => fn());
+  }, []);
+  return hint;
 }
 
 /** A resize handle between panes: a short grip shows where to grab, the full line lights up on hover. */

@@ -1,5 +1,5 @@
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
-import { Film, Import, Music, Plus, SearchX, Type } from "lucide-react";
+import { Film, ImageIcon, Import, Music, Plus, SearchX, Type } from "lucide-react";
 import { useState, type PointerEvent, type ReactNode } from "react";
 import { attempt } from "@/app/store";
 import { Button } from "@/components/ui/button";
@@ -12,11 +12,12 @@ import { api } from "@/lib/api";
 import { duration, fileName, relativeDate } from "@/lib/format";
 import { useClips, useDebounced, useStats } from "@/lib/hooks";
 import type { Clip, ClipKind } from "@/lib/types";
+import { pickPictures } from "../model/add";
 import { useEditor, usePlayback } from "../model/store";
 
 const AUDIO = ["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac", "wma", "mp4"];
 
-type Tab = "clips" | "text" | "music";
+type Tab = "clips" | "text" | "images" | "music";
 // Editor rework: Kyrie. The chosen tab survives switching projects and remounts.
 let lastTab: Tab = "clips";
 
@@ -28,6 +29,7 @@ export function MediaPanel() {
   };
   const texts = useEditor((s) => s.doc.texts.length);
   const music = useEditor((s) => s.doc.music.length);
+  const images = useEditor((s) => s.doc.images.length);
   return (
     <aside className="flex h-full w-full flex-col border-r border-line panel-fill">
       <div className="p-3 pb-2.5">
@@ -39,12 +41,14 @@ export function MediaPanel() {
           options={[
             { value: "clips", label: <TabLabel icon={<Film />} text="Clips" /> },
             { value: "text", label: <TabLabel icon={<Type />} text="Text" count={texts} /> },
+            { value: "images", label: <TabLabel icon={<ImageIcon />} text="Images" count={images} /> },
             { value: "music", label: <TabLabel icon={<Music />} text="Music" count={music} /> },
           ]}
         />
       </div>
       {tab === "clips" && <ClipsTab />}
       {tab === "text" && <TextTab />}
+      {tab === "images" && <ImagesTab />}
       {tab === "music" && <MusicTab />}
     </aside>
   );
@@ -252,6 +256,40 @@ function TextTab() {
               meta={duration(t.start)}
             >
               {t.text || "Empty text"}
+            </Item>
+          ))}
+        </ItemList>
+      )}
+    </div>
+  );
+}
+
+function ImagesTab() {
+  const images = useEditor((s) => s.doc.images);
+  const select = useEditor((s) => s.select);
+  const selected = useEditor((s) => (s.selection?.kind === "image" ? s.selection.id : null));
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-3">
+      <Button variant="primary" icon={<ImageIcon />} onClick={() => void pickPictures()}>
+        Add picture or GIF
+      </Button>
+      {images.length === 0 ? (
+        <EmptyState icon={<ImageIcon />} title="No pictures yet">
+          GIFs, animated WebP and PNG play and loop over your clips. You can also drop them from Explorer onto
+          the preview.
+        </EmptyState>
+      ) : (
+        <ItemList>
+          {images.map((i) => (
+            <Item
+              key={i.id}
+              icon={<ImageIcon />}
+              chosen={selected === i.id}
+              title={i.path}
+              onClick={() => select({ kind: "image", id: i.id })}
+              meta={i.animated ? "Animated" : "Still"}
+            >
+              {i.name || fileName(i.path)}
             </Item>
           ))}
         </ItemList>

@@ -19,7 +19,7 @@ export const api = {
     invoke<{ microphones: T.AudioDevice[]; outputs: T.AudioDevice[] }>("list_devices"),
   encoders: () => invoke<T.EncoderInfo[]>("list_encoders"),
   picturePreview: (path: string) =>
-    invoke<{ dataUrl: string; width: number; height: number }>("picture_preview", { path }),
+    invoke<T.PicturePreview>("picture_preview", { path }),
   suspendHotkeys: (on: boolean) => invoke<void>("suspend_hotkeys", { on }),
   listenForHotkey: (on: boolean) => invoke<void>("listen_for_hotkey", { on }),
   hotkeyProblems: () => invoke<T.HotkeyProblem[]>("hotkey_problems"),
@@ -39,6 +39,10 @@ export const api = {
     invoke<{ added: number[]; failed: string[] }>("import_files", { files }),
   trimClip: (id: number, inMs: number, outMs: number, lossless: boolean) =>
     invoke<T.Clip>("trim_clip", { id, inMs, outMs, lossless }),
+  replacePlan: (id: number, inMs: number, outMs: number) =>
+    invoke<T.ReplacePlan>("replace_plan", { id, inMs, outMs }),
+  replaceClip: (id: number, inMs: number, outMs: number, lossless: boolean) =>
+    invoke<T.Replaced>("replace_clip", { id, inMs, outMs, lossless }),
   revealClip: (id: number) => invoke<void>("reveal_clip", { id }),
   dragClips: (ids: number[], image: string | null, grab: [number, number] | null) =>
     invoke<void>("drag_clips", { ids, image, grab }),
@@ -70,6 +74,7 @@ export const api = {
   deleteProject: (id: number) => invoke<void>("delete_project", { id }),
   prepareMedia: (path: string) =>
     invoke<T.PreparedMedia>("prepare_media", { path, hevc: canPlayHevc() }),
+  registerPicture: (path: string) => invoke<string>("register_picture", { path }),
   estimateExport: (doc: unknown, settings: T.ExportSettings) =>
     invoke<T.ExportEstimate>("estimate_export", { doc, settings }),
   startExport: (request: {
@@ -144,6 +149,7 @@ export const media = {
   strip: (token: string, frames: number) => `${base}/strip/${token}/${frames}`,
   wave: (token: string, track: number | "both" = 0) => `${base}/wave/${token}/${track}`,
   audio: (token: string, track: number) => `${base}/audio/${token}/${track}`,
+  image: (token: string) => `${base}/image/${token}`,
 };
 
 let hevc: boolean | null = null;

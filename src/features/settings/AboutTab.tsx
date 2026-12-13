@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { api, errorText, type CaptureFault } from "@/lib/api";
 import { FlaskConical } from "lucide-react";
 import { versionLabel } from "@/lib/format";
+import { showWhatsNew } from "@/features/whatsnew/WhatsNew";
 import { Group, Row } from "./parts";
 
 const FAULTS: { kind: CaptureFault; label: string; expect: string }[] = [
@@ -45,10 +46,13 @@ export function AboutTab() {
         <div className="grid size-16 place-items-center rounded-xl border border-line bg-card">
           <Mark className="size-10" />
         </div>
-        <div>
+        <div className="flex-1">
           <h1 className="text-xl font-semibold">Hindsight</h1>
           <p className="text-sm text-dim">Version {versionLabel(data?.version)}</p>
         </div>
+        <Button disabled={!data} onClick={() => data && showWhatsNew(data.version)}>
+          What's new
+        </Button>
       </div>
       <div className="flex gap-3 rounded-xl border border-warn/40 bg-warn/8 px-4 py-3">
         <FlaskConical className="mt-0.5 size-4 shrink-0 text-warn" />

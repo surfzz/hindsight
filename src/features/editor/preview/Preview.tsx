@@ -23,6 +23,7 @@ import { activeIndex, aspectRatio, fadeLevel, layout } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import type { TextOverlay } from "../model/types";
 import { PreviewEngine } from "./engine";
+import { GuideLines, ImageLayer, snapBox, type Guides } from "./overlays";
 import { drawText } from "./text";
 
 export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | null> }) {
@@ -34,6 +35,7 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
   const select = useEditor((s) => s.select);
   const buffering = usePlayback((s) => s.buffering);
   const [full, setFull] = useState(false);
+  const [guides, setGuides] = useState<Guides | null>(null);
   const ratio = aspectRatio(doc.aspect);
 
   useLayoutEffect(() => {
@@ -74,6 +76,7 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
         onPointerDown={(e) => e.target === e.currentTarget && select(null)}
       >
         <div
+          data-frame
           className={cn(
             "relative overflow-hidden bg-black shadow-xl shadow-shade/50",
             !full && "rounded-md",
@@ -83,9 +86,13 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
           onClick={() => engineRef.current?.toggle()}
         >
           <div ref={stage} className="absolute inset-0" style={{ containerType: "size" }} />
-          {doc.texts.map((t) => (
-            <TextLayer key={t.id} text={t} width={w} height={h} />
+          {doc.images.map((i) => (
+            <ImageLayer key={i.id} image={i} width={w} height={h} onGuides={setGuides} />
           ))}
+          {doc.texts.map((t) => (
+            <TextLayer key={t.id} text={t} width={w} height={h} onGuides={setGuides} />
+          ))}
+          <GuideLines guides={guides} />
         </div>
         {empty && (
           <div className="absolute inset-0 overflow-y-auto">
@@ -279,7 +286,17 @@ function Clock({ total }: { total: number }) {
   );
 }
 
-function TextLayer({ text, width, height }: { text: TextOverlay; width: number; height: number }) {
+function TextLayer({
+  text,
+  width,
+  height,
+  onGuides,
+}: {
+  text: TextOverlay;
+  width: number;
+  height: number;
+  onGuides: (g: Guides | null) => void;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const selected = useEditor((s) => s.selection?.kind === "text" && s.selection.id === text.id);
   const select = useEditor((s) => s.select);
@@ -316,17 +333,22 @@ function TextLayer({ text, width, height }: { text: TextOverlay; width: number; 
     el.setPointerCapture(e.pointerId);
     const from = { px: e.clientX, py: e.clientY, x: text.x, y: text.y };
     const move = (ev: globalThis.PointerEvent) => {
-      const snap = (v: number) => (Math.abs(v - 0.5) < 0.012 ? 0.5 : v);
-      const x = snap(Math.min(1, Math.max(0, from.x + (ev.clientX - from.px) / width)));
-      const y = snap(Math.min(1, Math.max(0, from.y + (ev.clientY - from.py) / height)));
-      updateText(text.id, { x, y }, `move-${text.id}`);
+      const x = Math.min(1, Math.max(0, from.x + (ev.clientX - from.px) / width));
+      const y = Math.min(1, Math.max(0, from.y + (ev.clientY - from.py) / height));
+      // The text's box snaps by its centre or its sides to the frame's centre and edges.
+      const s = snapBox(x, y, box.w, box.h, { width, height }, ev.altKey);
+      onGuides(s.guides);
+      updateText(text.id, { x: s.x, y: s.y }, `move-${text.id}`);
     };
     const up = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      onGuides(null);
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
   };
 
   return (

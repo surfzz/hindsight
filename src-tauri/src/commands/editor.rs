@@ -69,6 +69,24 @@ pub async fn prepare_media(
     blocking(move || media.prepare(&app, &path, hevc)).await
 }
 
+pub const PICTURE_EXTENSIONS: [&str; 7] = ["gif", "png", "apng", "jpg", "jpeg", "webp", "bmp"];
+
+/// Lets the editor read a picture the user chose for the top of the video.
+#[tauri::command]
+pub fn register_picture(state: State<AppState>, path: PathBuf) -> CommandResult<String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !PICTURE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(text(anyhow!("This file is not a picture.")));
+    }
+    if !path.is_file() {
+        return Err(text(anyhow!("The picture cannot be found: {}", path.display())));
+    }
+    Ok(state.media.register(&path))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Estimate {

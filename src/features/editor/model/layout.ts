@@ -60,6 +60,7 @@ export function layout(doc: Doc): Layout {
   let duration = videoEnd;
   for (const t of doc.texts) duration = Math.max(duration, t.start + t.duration);
   for (const m of doc.music) duration = Math.max(duration, m.start + m.duration);
+  for (const i of doc.images ?? []) duration = Math.max(duration, i.start + i.duration);
   const result = { items, videoEnd, duration };
   docCache.set(doc, result);
   return result;

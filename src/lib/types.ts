@@ -297,6 +297,8 @@ export interface Settings {
   nowPlaying: NowPlaying;
   inputOverlay: InputOverlay;
   onboarded: boolean;
+  /** The last version whose "What's new" was shown. Empty for settings from 1.2.36 and earlier. */
+  seenVersion: string;
   version: number;
 }
 
@@ -401,6 +403,22 @@ export interface OverlayPicture {
   opacity: number;
   /** Room from the edges as a percentage of the video's width. */
   margin: number;
+}
+
+/** The overlay picture as the settings page shows it. */
+export interface PicturePreview {
+  /** A data URL for a still picture, or the file itself for a moving one. */
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** Set when the picture moves (animated GIF, APNG or WebP): what capture keeps of it. */
+  moving: {
+    frames: number;
+    loopMs: number;
+    keptWidth: number;
+    keptHeight: number;
+    megabytes: number;
+  } | null;
 }
 
 export interface GameColor {
@@ -531,4 +549,20 @@ export interface Notice {
   level: "info" | "success" | "error";
   title: string;
   detail: string | null;
+}
+
+/** What replacing a clip's file with its trim would do. */
+export interface ReplacePlan {
+  /** Editor projects that use the clip; their parts move to match the new file. */
+  projects: string[];
+  /** Why it can't be done, if it can't. */
+  blocked: string | null;
+}
+
+export interface Replaced {
+  clip: Clip;
+  /** Editor projects that were moved to match the new file. */
+  projects: number[];
+  /** Set when the original could not go to the Recycle Bin and was kept here instead. */
+  keptOriginal: string | null;
 }

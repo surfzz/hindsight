@@ -104,14 +104,48 @@ pub struct PicturePreview {
     data_url: String,
     width: u32,
     height: u32,
+    moving: Option<MovingPreview>,
+}
+
+/// What capture keeps of a moving picture.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovingPreview {
+    frames: usize,
+    loop_ms: u32,
+    kept_width: u32,
+    kept_height: u32,
+    megabytes: f64,
 }
 
 /// A small copy of the overlay picture for the settings page, read the same way capture reads
-/// it, so a file that cannot be used shows its problem here first.
+/// it, so a file that cannot be used shows its problem here first. A moving picture is shown as
+/// the file itself, which the page plays with the file's own timing.
 #[tauri::command]
-pub async fn picture_preview(path: String) -> CommandResult<PicturePreview> {
+pub async fn picture_preview(state: State<'_, AppState>, path: String) -> CommandResult<PicturePreview> {
+    let (media, ffmpeg) = (state.media.clone(), state.tools.as_ref().map(|t| t.ffmpeg.clone()));
     blocking(move || {
-        let image = hindsight_engine::picture::load(std::path::Path::new(path.trim()), 480)?;
+        use hindsight_engine::picture;
+        let path = std::path::PathBuf::from(path.trim());
+        if let Some(ffmpeg) = &ffmpeg {
+            if let Some(info) = picture::probe_animation(&path, ffmpeg, picture::MAX_SIDE)? {
+                let (kw, kh) = info.kept;
+                let token = media.register(&path);
+                return Ok(PicturePreview {
+                    data_url: format!("http://media.localhost/image/{token}"),
+                    width: info.width,
+                    height: info.height,
+                    moving: Some(MovingPreview {
+                        frames: info.frames,
+                        loop_ms: info.loop_ms(),
+                        kept_width: kw,
+                        kept_height: kh,
+                        megabytes: (info.frames as u64 * kw as u64 * kh as u64 * 4) as f64 / 1048576.0,
+                    }),
+                });
+            }
+        }
+        let image = picture::load(&path, 480)?;
         let rgba = unpremultiplied_rgba(&image.pixels);
         Ok(PicturePreview {
             data_url: format!(
@@ -120,6 +154,7 @@ pub async fn picture_preview(path: String) -> CommandResult<PicturePreview> {
             ),
             width: image.width,
             height: image.height,
+            moving: None,
         })
     })
     .await

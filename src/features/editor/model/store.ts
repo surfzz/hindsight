@@ -11,11 +11,16 @@ import {
   normalize,
   uid,
   type Doc,
+  type ImageOverlay,
   type MusicClip,
   type TextOverlay,
   type TimelineClip, NO_COLOR } from "./types";
+import { loadPicture } from "../preview/picture";
 
-export type Selection = { kind: "clip" | "text" | "music"; id: string } | null;
+export type Selection = { kind: "clip" | "text" | "music" | "image"; id: string } | null;
+
+/** Frame width over height for each project shape. */
+const FRAME_ASPECT = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 } as const;
 
 /** How a click changes the selection: one item, add or remove one (Ctrl), or a run of clips (Shift). */
 export type SelectMode = "only" | "toggle" | "range";
@@ -71,6 +76,9 @@ interface EditorStore {
   updateText: (id: string, patch: Partial<TextOverlay>, merge?: string) => void;
   addMusic: (path: string, t: number) => Promise<void>;
   updateMusic: (id: string, patch: Partial<MusicClip>, merge?: string) => void;
+  /** Puts a picture or animated GIF on top of the video at `t`, centred unless `at` says where. */
+  addImage: (path: string, t: number, at?: { x: number; y: number }) => Promise<void>;
+  updateImage: (id: string, patch: Partial<ImageOverlay>, merge?: string) => void;
 }
 
 const HISTORY = 200;
@@ -88,6 +96,7 @@ export const useEditor = create<EditorStore>((set, get) => {
   const loadMedia = (doc: Doc) => {
     const paths = new Set([...doc.clips.map((c) => c.path), ...doc.music.map((m) => m.path)]);
     for (const p of paths) void get().prepare(p);
+    for (const i of doc.images) void loadPicture(i.path).catch(() => undefined);
   };
 
   return {
@@ -361,6 +370,19 @@ export const useEditor = create<EditorStore>((set, get) => {
           return;
         }
       }
+      if (selection?.kind === "image") {
+        const x = doc.images.find((v) => v.id === selection.id);
+        if (x && t > x.start + MIN_CLIP && t < x.start + x.duration - MIN_CLIP) {
+          const local = t - x.start;
+          const b = { ...x, id: uid(), start: t, in: x.in + local, duration: x.duration - local };
+          get().edit((d) => ({
+            ...d,
+            images: d.images.flatMap((v) => (v.id === x.id ? [{ ...x, duration: local }, b] : [v])),
+          }));
+          set(only({ kind: "image", id: b.id }));
+          return;
+        }
+      }
       const items = layout(doc).items;
       const hit =
         items.find((i) => i.clip.id === selection?.id && t > i.start && t < i.end) ??
@@ -408,6 +430,10 @@ export const useEditor = create<EditorStore>((set, get) => {
         const x = doc.texts.find((t) => t.id === selection.id);
         if (!x) return;
         get().edit((d) => ({ ...d, texts: [...d.texts, { ...x, id, start: x.start + x.duration }] }));
+      } else if (selection.kind === "image") {
+        const x = doc.images.find((i) => i.id === selection.id);
+        if (!x) return;
+        get().edit((d) => ({ ...d, images: [...d.images, { ...x, id, start: x.start + x.duration }] }));
       } else {
         const x = doc.music.find((m) => m.id === selection.id);
         if (!x) return;
@@ -435,6 +461,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         clips: kind === "clip" ? d.clips.filter((c) => !gone.has(c.id)) : d.clips,
         texts: kind === "text" ? d.texts.filter((t) => t.id !== id) : d.texts,
         music: kind === "music" ? d.music.filter((m) => m.id !== id) : d.music,
+        images: kind === "image" ? d.images.filter((i) => i.id !== id) : d.images,
       }));
       set(only(next));
     },
@@ -499,6 +526,49 @@ export const useEditor = create<EditorStore>((set, get) => {
     updateMusic: (id, patch, merge) =>
       get().edit(
         (d) => ({ ...d, music: d.music.map((m) => (m.id === id ? { ...m, ...patch } : m)) }),
+        merge,
+      ),
+
+    addImage: async (path, t, at) => {
+      if (!get().project) await get().newProject();
+      const picture = await loadPicture(path);
+      const id = uid();
+      const total = projectDuration(get().doc);
+      const start = total > 1 ? clamp(t, 0, Math.max(0, total - 1)) : 0;
+      // A still stays 4 s; an animation plays whole passes until it lasts 3 s or more.
+      const natural = picture.animated
+        ? Math.min(30, picture.loop * Math.max(1, Math.ceil(3 / Math.max(0.05, picture.loop))))
+        : 4;
+      const room = total - start;
+      const duration = room >= 1 ? Math.min(natural, room) : natural;
+      const aspect = picture.width / Math.max(1, picture.height) || 1;
+      const frame = FRAME_ASPECT[get().doc.aspect] ?? 16 / 9;
+      // Tall pictures are kept to under half the frame height.
+      const size = clamp(Math.min(0.3, (0.45 * aspect) / frame), 0.04, 1);
+      const name = path.split(/[\\/]/).pop() ?? "Picture";
+      const image: ImageOverlay = {
+        id,
+        path,
+        name,
+        start,
+        duration,
+        in: 0,
+        x: clamp(at?.x ?? 0.5, 0, 1),
+        y: clamp(at?.y ?? 0.5, 0, 1),
+        size,
+        aspect,
+        opacity: 1,
+        fade: 0,
+        animated: picture.animated,
+        loop: picture.loop,
+      };
+      get().edit((d) => ({ ...d, images: [...d.images, image] }));
+      set(only({ kind: "image", id }));
+    },
+
+    updateImage: (id, patch, merge) =>
+      get().edit(
+        (d) => ({ ...d, images: d.images.map((i) => (i.id === id ? { ...i, ...patch } : i)) }),
         merge,
       ),
   };

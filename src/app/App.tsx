@@ -5,6 +5,7 @@ import { ExportTray } from "@/features/export/ExportTray";
 import { HomePage } from "@/features/home/HomePage";
 import { ClipsPage } from "@/features/library/ClipsPage";
 import { PerfPanel } from "@/features/perf/PerfPanel";
+import { WhatsNew } from "@/features/whatsnew/WhatsNew";
 import { api, on } from "@/lib/api";
 import { ExportShimmer } from "./ExportShimmer";
 import { Frame } from "./Frame";
@@ -95,6 +96,7 @@ export function App() {
           <ClipViewer />
         </Suspense>
       )}
+      <WhatsNew />
       <DialogHost />
       <Toasts />
       <ExportShimmer />

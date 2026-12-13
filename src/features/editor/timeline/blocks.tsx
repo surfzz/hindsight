@@ -1,18 +1,24 @@
 import {
   ArrowLeftToLine,
   Blend,
+  ChevronsLeftRight,
   Copy,
   FileWarning,
+  FolderOpen,
+  MoveHorizontal,
   Gauge,
   Music,
   Plus,
   Scissors,
   Trash2,
   Type,
+  Volume2,
   VolumeX,
 } from "lucide-react";
 import {
   memo,
+  useEffect,
+  useRef,
   type ButtonHTMLAttributes,
   type PointerEvent,
   type ReactNode,
@@ -24,10 +30,12 @@ import { Tip } from "@/components/ui/tooltip";
 import { media as mediaUrl } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { clamp, duration as formatDuration, timecode } from "@/lib/format";
-import { clipGap, type Placed } from "../model/layout";
+import { clipGap, layout, type Placed } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
-import { MIN_CLIP, TRANSITIONS, type MusicClip, type TextOverlay } from "../model/types";
+import { MIN_CLIP, TRANSITIONS, type ImageOverlay, type MusicClip, type TextOverlay } from "../model/types";
 import type { PreviewEngine } from "../preview/engine";
+import { revealSource } from "../panels/MediaPanel";
+import { loadPicture } from "../preview/picture";
 import { LANE } from "./constants";
 import { Waveform } from "./Waveform";
 
@@ -60,7 +68,8 @@ export function track(
   el.addEventListener("pointercancel", up);
 }
 
-function editMenu(select: () => void): MenuEntry[] {
+/** The right-click menu of a timeline item. `extra` goes between the edit actions and Delete. */
+function editMenu(select: () => void, extra: MenuEntry[] = []): MenuEntry[] {
   const s = useEditor.getState();
   return [
     {
@@ -81,6 +90,7 @@ function editMenu(select: () => void): MenuEntry[] {
         s.duplicateSelection();
       },
     },
+    ...(extra.length ? (["separator", ...extra] as MenuEntry[]) : []),
     "separator",
     {
       label: "Delete",
@@ -211,7 +221,17 @@ export const ClipBlock = memo(function ClipBlock({
   const wave = 26;
   return (
     <>
-      <ContextMenu items={editMenu(() => !selected && pick())}>
+      <ContextMenu
+        items={editMenu(() => !selected && pick(), [
+          {
+            label: clip.muted ? "Unmute" : "Mute",
+            icon: clip.muted ? <Volume2 /> : <VolumeX />,
+            shortcut: "M",
+            onSelect: () => update(clip.id, { muted: !clip.muted }),
+          },
+          { label: "Show source file", icon: <FolderOpen />, onSelect: () => void revealSource(clip.path) },
+        ])}
+      >
         <div
           data-block
           onPointerDown={drag}
@@ -401,9 +421,10 @@ function FreeBlock({
   onTrim,
   className,
   children,
+  menu = [],
 }: {
   id: string;
-  kind: "text" | "music";
+  kind: "text" | "music" | "image";
   start: number;
   duration: number;
   row: number;
@@ -417,6 +438,8 @@ function FreeBlock({
   onTrim: (side: "start" | "end", start: number, duration: number) => void;
   className: string;
   children: ReactNode;
+  /** More right-click actions for this kind of item. */
+  menu?: MenuEntry[];
 }) {
   const select = useEditor((s) => s.select);
   const pick = () => select({ kind, id });
@@ -449,7 +472,16 @@ function FreeBlock({
     });
   };
   return (
-    <ContextMenu items={editMenu(pick)}>
+    <ContextMenu
+      items={editMenu(pick, [
+        {
+          label: "Move to playhead",
+          icon: <MoveHorizontal />,
+          onSelect: () => onMove(usePlayback.getState().time),
+        },
+        ...menu,
+      ])}
+    >
       <div
         data-block
         onPointerDown={drag}
@@ -550,6 +582,7 @@ export const MusicBlock = memo(function MusicBlock({
         }
       }}
       className="bg-[#123d2f]"
+      menu={[{ label: "Show source file", icon: <FolderOpen />, onSelect: () => void revealSource(music.path) }]}
     >
       <div className="pointer-events-none absolute inset-x-0 bottom-0">
         {token && (
@@ -570,6 +603,91 @@ export const MusicBlock = memo(function MusicBlock({
         <span className="truncate">{music.name}</span>
         {loops && <span className="opacity-70">loops</span>}
         <span className="num opacity-60">{formatDuration(music.duration)}</span>
+      </span>
+    </FreeBlock>
+  );
+});
+
+/** The first frame of a picture, small, for its timeline block. */
+function PictureThumb({ path, height }: { path: string; height: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let live = true;
+    loadPicture(path).then(
+      (p) => {
+        const c = ref.current;
+        const g = c?.getContext("2d");
+        if (!live || !c || !g) return;
+        const dpr = window.devicePixelRatio || 1;
+        c.height = Math.round(height * dpr);
+        c.width = Math.max(1, Math.round((c.height * p.width) / Math.max(1, p.height)));
+        c.style.width = `${c.width / dpr}px`;
+        g.drawImage(p.frames[0].image, 0, 0, c.width, c.height);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [path, height]);
+  return <canvas ref={ref} className="shrink-0 rounded-[3px]" style={{ height, maxWidth: height * 2 }} />;
+}
+
+export const ImageBlock = memo(function ImageBlock({
+  image,
+  zoom,
+  row,
+  selected,
+  snapper,
+}: {
+  image: ImageOverlay;
+  zoom: number;
+  row: number;
+  selected: boolean;
+  snapper: Snapper;
+}) {
+  const update = useEditor((s) => s.updateImage);
+  const loops = image.animated && image.loop > 0 && image.in + image.duration > image.loop + 0.05;
+  return (
+    <FreeBlock
+      id={image.id}
+      kind="image"
+      start={image.start}
+      duration={image.duration}
+      row={row}
+      height={LANE.image}
+      zoom={zoom}
+      selected={selected}
+      snapper={snapper}
+      minDuration={0.2}
+      onMove={(start) => update(image.id, { start }, `move-${image.id}`)}
+      onTrim={(side, start, duration) => {
+        if (side === "end") update(image.id, { duration }, `trim-${image.id}`);
+        else {
+          // Trimming the front moves where the animation starts, wrapping round its loop.
+          const raw = image.in + (start - image.start);
+          const offset = image.loop > 0 ? ((raw % image.loop) + image.loop) % image.loop : 0;
+          update(image.id, { start, duration, in: offset }, `trim-${image.id}`);
+        }
+      }}
+      className="bg-[#2c2550]"
+      menu={[
+        {
+          label: "Show for the whole video",
+          icon: <ChevronsLeftRight />,
+          onSelect: () => {
+            const total = layout(useEditor.getState().doc).videoEnd;
+            if (total > 0) update(image.id, { start: 0, duration: total });
+          },
+        },
+        { label: "Show source file", icon: <FolderOpen />, onSelect: () => void revealSource(image.path) },
+      ]}
+    >
+      <span className="pointer-events-none flex h-full items-center gap-1.5 truncate pr-3 pl-1 text-2xs text-[#d9d2ff]">
+        <PictureThumb path={image.path} height={LANE.image - 10} />
+        <span className="truncate">{image.name}</span>
+        {image.animated && <span className="opacity-70">{loops ? "GIF · loops" : "GIF"}</span>}
+        <span className="num opacity-60">{formatDuration(image.duration)}</span>
       </span>
     </FreeBlock>
   );

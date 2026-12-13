@@ -157,6 +157,43 @@ pub async fn trim_clip(
     .await
 }
 
+/// What "Replace original" would do: the editor projects it moves, or why it cannot.
+#[tauri::command]
+pub async fn replace_plan(
+    app: AppHandle,
+    id: i64,
+    in_ms: i64,
+    out_ms: i64,
+) -> CommandResult<crate::replace::ReplacePlan> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::replace::plan(&app.state::<AppState>(), id, in_ms, out_ms).map_err(text)
+    })
+    .await
+    .map_err(text)?
+}
+
+/// Trims the clip's own file: the original goes to the Recycle Bin.
+#[tauri::command]
+pub async fn replace_clip(
+    app: AppHandle,
+    id: i64,
+    in_ms: i64,
+    out_ms: i64,
+    lossless: bool,
+) -> CommandResult<crate::replace::Replaced> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        crate::replace::replace(&state, id, in_ms, out_ms, lossless, |p| {
+            let _ = app.emit("trim-progress", p);
+        })
+        .map_err(text)
+    })
+    .await
+    .map_err(text)?
+}
+
 #[tauri::command]
 pub async fn shrink_clips(app: tauri::AppHandle, ids: Vec<i64>) -> CommandResult<crate::shrink::ShrinkSummary> {
     use tauri::Manager;

@@ -42,8 +42,17 @@ impl AppState {
         log::info!("Hindsight {} starting", env!("CARGO_PKG_VERSION"));
         remove_old_ffprobe();
         remove_old_updates(&paths);
-        let store = Arc::new(Store::open(&paths.data.join("library.db"))?);
-        let settings = store.settings();
+        let database = paths.data.join("library.db");
+        let first_run = !database.exists();
+        let store = Arc::new(Store::open(&database)?);
+        let mut settings = store.settings();
+        if first_run && settings.seen_version.is_empty() {
+            // A new install has nothing new to show: "What's new" starts with the next update.
+            settings.seen_version = env!("CARGO_PKG_VERSION").to_string();
+            if let Err(e) = store.save_settings(&settings) {
+                log::warn!("could not save the first settings: {e}");
+            }
+        }
         let resources = app
             .path()
             .resource_dir()

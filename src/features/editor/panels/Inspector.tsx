@@ -6,6 +6,7 @@ import {
   Clapperboard,
   Film,
   FolderOpen,
+  ImageIcon,
   MousePointerClick,
   Music,
   RotateCcw,
@@ -33,6 +34,7 @@ import {
   TRANSITIONS,
   type Aspect,
   type Crop,
+  type ImageOverlay,
   type MusicClip,
   type TextOverlay,
   type TimelineClip,
@@ -52,6 +54,9 @@ export function Inspector() {
   const music = useEditor((s) =>
     s.selection?.kind === "music" ? s.doc.music.find((m) => m.id === s.selection?.id) : undefined,
   );
+  const image = useEditor((s) =>
+    s.selection?.kind === "image" ? s.doc.images.find((i) => i.id === s.selection?.id) : undefined,
+  );
   return (
     <aside
       key={selection?.id ?? "project"}
@@ -63,6 +68,8 @@ export function Inspector() {
         <TextInspector text={text} />
       ) : music ? (
         <MusicInspector music={music} />
+      ) : image ? (
+        <ImageInspector image={image} />
       ) : (
         <ProjectInspector />
       )}
@@ -955,6 +962,137 @@ function MusicInspector({ music }: { music: MusicClip }) {
   );
 }
 
+/** A picture or GIF over the video. Moving and resizing also work by dragging it in the preview. */
+function ImageInspector({ image }: { image: ImageOverlay }) {
+  const update = useEditor((s) => s.updateImage);
+  const total = useEditor((s) => layout(s.doc).videoEnd);
+  const up = (patch: Partial<ImageOverlay>, merge?: string) =>
+    update(image.id, patch, merge ? `${merge}-${image.id}` : undefined);
+  const loops = image.animated && image.loop > 0;
+  const kind = loops ? `Animated · ${Number(image.loop.toFixed(2))} s loop` : "Picture";
+  return (
+    <>
+      <Header
+        icon={<ImageIcon />}
+        kind={kind}
+        title={image.name}
+        actions={
+          <IconButton label="Show source file" size="sm" onClick={() => void revealSource(image.path)}>
+            <FolderOpen />
+          </IconButton>
+        }
+      />
+      <Body>
+        <Section
+          title="Look"
+          action={<Reset show={image.opacity !== 1 || image.fade !== 0} onClick={() => up({ opacity: 1, fade: 0 })} />}
+        >
+          <SliderField
+            label="Size"
+            value={image.size}
+            min={0.04}
+            max={1}
+            step={0.005}
+            origin={0.25}
+            format={percent}
+            onChange={(v) => up({ size: v }, "size")}
+          />
+          <SliderField
+            label="Opacity"
+            value={image.opacity}
+            min={0}
+            max={1}
+            step={0.01}
+            origin={1}
+            format={percent}
+            onChange={(v) => up({ opacity: v }, "opacity")}
+          />
+          <SliderField
+            label="Fade"
+            value={image.fade}
+            min={0}
+            max={1.5}
+            step={0.05}
+            origin={0}
+            format={(v) => `${v.toFixed(2)} s`}
+            onChange={(v) => up({ fade: v }, "fade")}
+          />
+        </Section>
+        <Section title="Timing">
+          <div className="grid grid-cols-2 gap-2">
+            <Labeled label="Start">
+              <NumberInput
+                label="Start"
+                value={image.start}
+                min={0}
+                max={36000}
+                step={0.1}
+                digits={2}
+                suffix="s"
+                onCommit={(v) => up({ start: v })}
+              />
+            </Labeled>
+            <Labeled label="Length">
+              <NumberInput
+                label="Length"
+                value={image.duration}
+                min={0.2}
+                max={3600}
+                step={0.1}
+                digits={2}
+                suffix="s"
+                onCommit={(v) => up({ duration: v })}
+              />
+            </Labeled>
+          </div>
+          {loops && (
+            <p className="text-xs text-dim">
+              The animation repeats for as long as the picture is shown. Drag its left edge on the timeline to
+              start from a later frame.
+            </p>
+          )}
+          <button
+            type="button"
+            className="self-start text-sm text-accent-fg hover:underline disabled:opacity-40"
+            disabled={total <= 0}
+            onClick={() => up({ start: 0, duration: total })}
+          >
+            Show for the whole video
+          </button>
+        </Section>
+        <Section
+          title="Position"
+          action={<Reset show={image.x !== 0.5 || image.y !== 0.5} onClick={() => up({ x: 0.5, y: 0.5 })} />}
+        >
+          <SliderField
+            label="Horizontal"
+            value={image.x}
+            min={0}
+            max={1}
+            step={0.005}
+            origin={0.5}
+            format={percent}
+            onChange={(v) => up({ x: v }, "x")}
+          />
+          <SliderField
+            label="Vertical"
+            value={image.y}
+            min={0}
+            max={1}
+            step={0.005}
+            origin={0.5}
+            format={percent}
+            onChange={(v) => up({ y: v }, "y")}
+          />
+          <p className="text-xs text-dim">
+            Or drag it in the preview. It snaps to the centre and edges; hold Alt to place it freely.
+          </p>
+        </Section>
+      </Body>
+    </>
+  );
+}
+
 function ProjectInspector() {
   const doc = useEditor((s) => s.doc);
   const edit = useEditor((s) => s.edit);
@@ -965,6 +1103,7 @@ function ProjectInspector() {
     `${doc.clips.length} ${doc.clips.length === 1 ? "clip" : "clips"}`,
     doc.texts.length ? `${doc.texts.length} text` : "",
     doc.music.length ? `${doc.music.length} music` : "",
+    doc.images.length ? `${doc.images.length} ${doc.images.length === 1 ? "picture" : "pictures"}` : "",
   ].filter(Boolean);
   return (
     <>
@@ -985,7 +1124,7 @@ function ProjectInspector() {
                 </>
               ) : (
                 <>
-                  <span className="font-medium text-ink">Click a clip, text or music</span> on the timeline to
+                  <span className="font-medium text-ink">Click a clip, text, picture or music</span> on the timeline to
                   trim it, change its speed, look and sound.
                 </>
               )}

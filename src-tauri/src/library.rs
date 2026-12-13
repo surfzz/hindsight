@@ -87,6 +87,12 @@ impl Library {
         }
     }
 
+    /// Keeps the check for files deleted outside the app waiting while the app
+    /// swaps a file itself.
+    pub fn hold(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.busy.lock()
+    }
+
     pub fn changed(&self) {
         let _ = self.app.emit("library-changed", ());
     }

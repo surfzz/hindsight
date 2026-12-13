@@ -6,18 +6,36 @@ import { Skeleton } from "@/components/ui/misc";
 import { Tip } from "@/components/ui/tooltip";
 import { api, media } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { bytes, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
+import { bytes, clamp, duration, fullDate, relativeDate, resolutionLabel } from "@/lib/format";
 import type { Clip } from "@/lib/types";
 import { clipMenu, deleteClips, editClips, effectiveDuration, setFavorite, trashLabel } from "./actions";
 import { useDragOut } from "./dragOut";
 
+/**
+ * The clip's picture. Resting the pointer on it plays a muted preview; moving
+ * the pointer across it scrubs through the clip, left edge to right edge.
+ */
 export function Thumb({ clip, className, preview = true }: { clip: Clip; className?: string; preview?: boolean }) {
   const [hover, setHover] = useState(false);
   const [broken, setBroken] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [scrub, setScrub] = useState<number | null>(null);
   const timer = useRef<number>(undefined);
+  const video = useRef<HTMLVideoElement>(null);
+  const wanted = useRef<number | null>(null);
+  const entered = useRef({ x: 0, at: 0 });
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const start = (clip.trimInMs ?? 0) / 1000;
+  const length = effectiveDuration(clip);
+  // Seeks one at a time: the newest wanted time waits until the last seek lands.
+  const seek = () => {
+    const v = video.current;
+    const t = wanted.current;
+    if (!v || t === null || v.seeking || v.readyState < 1) return;
+    wanted.current = null;
+    v.currentTime = t;
+  };
+  const canPreview = preview && !clip.missing;
   return (
     <div
       className={cn(
@@ -25,13 +43,31 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
         loaded || broken || clip.missing ? "checker" : "skeleton",
         className,
       )}
-      onPointerEnter={() => {
-        if (!preview || clip.missing) return;
+      onPointerEnter={(e) => {
+        entered.current = { x: e.clientX, at: performance.now() };
+        if (!canPreview) return;
         timer.current = window.setTimeout(() => setHover(true), 180);
+      }}
+      onPointerMove={(e) => {
+        if (!canPreview || e.pointerType === "touch" || length <= 0) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        const share = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
+        // Resting on the card plays the preview. Scrubbing starts once the pointer
+        // moves sideways on purpose, not while it just passes over on the way elsewhere.
+        const { x, at } = entered.current;
+        if (scrub === null && (Math.abs(e.clientX - x) < 10 || performance.now() - at < 120)) return;
+        window.clearTimeout(timer.current);
+        setHover(true);
+        setScrub(share);
+        video.current?.pause();
+        wanted.current = start + share * Math.max(0, length - 0.05);
+        seek();
       }}
       onPointerLeave={() => {
         window.clearTimeout(timer.current);
         setHover(false);
+        setScrub(null);
+        wanted.current = null;
       }}
     >
       {clip.missing || broken ? (
@@ -40,7 +76,7 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
         </div>
       ) : (
         <img
-          src={media.thumb(clip.token)}
+          src={`${media.thumb(clip.token)}?v=${clip.size}`}
           alt=""
           loading="lazy"
           decoding="async"
@@ -55,14 +91,23 @@ export function Thumb({ clip, className, preview = true }: { clip: Clip; classNa
       )}
       {hover && (
         <video
+          ref={video}
           src={`${media.play(clip.token)}#t=${start}`}
           muted
-          autoPlay
+          autoPlay={scrub === null}
           loop
           playsInline
+          preload="auto"
           disablePictureInPicture
+          onLoadedMetadata={seek}
+          onSeeked={seek}
           className="absolute inset-0 size-full animate-fade object-contain"
         />
+      )}
+      {scrub !== null && (
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 h-0.75 bg-black/40">
+          <span className="block h-full bg-white" style={{ width: `${scrub * 100}%` }} />
+        </span>
       )}
     </div>
   );
@@ -134,6 +179,7 @@ export const ClipCard = memo(function ClipCard({
       <article
         {...drag.handlers}
         data-drag={phase}
+        data-clip={clip.id}
         className={cn(
           "glass group relative cursor-pointer overflow-hidden rounded-xl border bg-card p-1.5 transition-[border-color,background-color,transform,translate,scale,opacity,box-shadow] duration-150",
           selected
@@ -157,6 +203,7 @@ export const ClipCard = memo(function ClipCard({
         <button
           type="button"
           aria-label={`Open ${clip.name}`}
+          data-open
           className="pointer-events-none absolute inset-0 z-10 rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-fg"
         />
         <div className="relative overflow-hidden rounded-lg">

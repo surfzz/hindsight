@@ -10,6 +10,7 @@ use crate::encode::video::{VideoEncoder, VideoSettings};
 use crate::encode::{self, EncoderPreference, VideoCodec};
 use crate::error::{EngineError, Result};
 use crate::grade::{Grade, Grader, Overlay, OverlayKey};
+use crate::picture::Animation;
 use crate::mux::{self, RecordingWriter, WrittenFile};
 use crate::packet::{Packet, Payload, TrackCodec, TrackInfo};
 use crate::ring::{ReplayRing, RingInfo, Spooler};
@@ -97,12 +98,21 @@ struct CaptureControl {
     input: Mutex<Option<Overlay>>,
     /// Now playing, drawn on top.
     overlay: Mutex<Option<Overlay>>,
+    /// When the picture moves: all its frames and when it started.
+    moving: Mutex<Option<(Arc<Animation>, i64)>>,
 }
 
 impl CaptureControl {
     fn layers(&self) -> [Option<Overlay>; 3] {
         let visible = |o: &Option<Overlay>| o.clone().filter(|o| o.alpha > 0.002);
-        [visible(&self.picture.lock()), visible(&self.input.lock()), visible(&self.overlay.lock())]
+        let mut picture = visible(&self.picture.lock());
+        if let (Some(p), Some((frames, start))) = (picture.as_mut(), self.moving.lock().as_ref()) {
+            let ms = (clock::now() - start).max(0) / (TICKS_PER_SEC / 1000);
+            if let Some(frame) = frames.frame_at(ms as u64) {
+                p.image = frame.clone();
+            }
+        }
+        [picture, visible(&self.input.lock()), visible(&self.overlay.lock())]
     }
 }
 
@@ -473,6 +483,7 @@ impl Recorder {
                 grader_failed: false,
                 applied: Look { grade: v.grade, overlay: [None, None, None] },
                 last_frame: None,
+                held: None,
                 encoder,
                 hub: hub.clone(),
                 stats: stats.clone(),
@@ -581,6 +592,18 @@ impl Recorder {
 
     /// The user's picture, burned into every frame from now on, under the now playing card.
     pub fn set_picture(&self, picture: Option<Overlay>) {
+        self.set_moving_picture(picture, None);
+    }
+
+    /// Like [`Self::set_picture`], for a picture that moves: each frame of `frames` is drawn in
+    /// turn, looping, in place of the picture's own image. Setting the same animation again, for
+    /// example after a size change, keeps it running where it was.
+    pub fn set_moving_picture(&self, picture: Option<Overlay>, frames: Option<Arc<Animation>>) {
+        let mut moving = self.capture.moving.lock();
+        let same = matches!((moving.as_ref(), frames.as_ref()), (Some((a, _)), Some(b)) if Arc::ptr_eq(a, b));
+        if !same {
+            *moving = frames.map(|f| (f, clock::now()));
+        }
         *self.capture.picture.lock() = picture;
     }
 
@@ -783,6 +806,8 @@ struct VideoPipeline {
     grader_failed: bool,
     applied: Look,
     last_frame: Option<capture::Frame>,
+    /// Our own copy of the last frame, for sources whose frames are only borrowed.
+    held: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     encoder: VideoEncoder,
     hub: Arc<Hub>,
     stats: Arc<Stats>,
@@ -948,8 +973,22 @@ impl VideoPipeline {
             let mut submit = None;
             if self.encoder.can_accept() {
                 let fresh = self.next_frame(&mut watch, woke)?;
-                if fresh.is_some() && self.source.keeps_latest() {
-                    self.last_frame = fresh.clone();
+                if let Some(f) = &fresh {
+                    if self.source.keeps_latest() {
+                        self.last_frame = fresh.clone();
+                    } else {
+                        // A moving picture, or keys pressed over a desktop that stays still, has
+                        // to be drawn again on the same frame, and desktop duplication takes its
+                        // frame back, so keep a copy. The picture may arrive after the last new
+                        // frame did, so the copy is kept whether or not anything moves yet.
+                        self.last_frame = match self.hold(f) {
+                            Ok(copy) => Some(copy),
+                            Err(e) => {
+                                log::warn!("capture: could not keep the last frame: {e}");
+                                None
+                            }
+                        };
+                    }
                 }
                 let regrade = fresh.is_none()
                     && current.is_some()
@@ -1024,6 +1063,38 @@ impl VideoPipeline {
         matches!(self.target, CaptureTarget::Window { hwnd } if targets::is_minimized(hwnd))
     }
 
+    /// Copies `frame` into a texture of our own that stays valid after the source moves on.
+    fn hold(&mut self, frame: &capture::Frame) -> Result<capture::Frame> {
+        use windows::Win32::Graphics::Direct3D11::*;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { frame.texture.GetDesc(&mut desc) };
+        let fits = |t: &ID3D11Texture2D| {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { t.GetDesc(&mut d) };
+            (d.Width, d.Height, d.Format, d.MipLevels, d.SampleDesc.Count)
+                == (desc.Width, desc.Height, desc.Format, desc.MipLevels, desc.SampleDesc.Count)
+        };
+        let texture = match self.held.clone().filter(fits) {
+            Some(t) => t,
+            None => {
+                let mut d = desc;
+                d.Usage = D3D11_USAGE_DEFAULT;
+                d.BindFlags = (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32;
+                d.CPUAccessFlags = 0;
+                d.MiscFlags = 0;
+                d.ArraySize = 1;
+                let mut tex = None;
+                unsafe { self.d3d.device.CreateTexture2D(&d, None, Some(&mut tex)) }
+                    .map_err(|source| EngineError::Windows { context: "Create held frame", source })?;
+                let t = tex.ok_or_else(|| EngineError::other("Create held frame: no texture"))?;
+                self.held = Some(t.clone());
+                t
+            }
+        };
+        unsafe { self.d3d.context.CopyResource(&texture, &frame.texture) };
+        Ok(capture::Frame { texture, size: frame.size, crop: frame.crop })
+    }
+
     fn next_frame(&mut self, watch: &mut Watch, now: i64) -> Result<Option<capture::Frame>> {
         let Some(mut frame) = self.source.latest()? else {
             return Ok(None);
@@ -1052,6 +1123,7 @@ impl VideoPipeline {
                 log::info!("capture: reopened with {}", s.name());
                 self.source = s;
                 self.last_frame = None;
+                self.held = None;
                 self.converter.forget_inputs();
                 if let Some(g) = self.grader.as_mut() {
                     g.forget_inputs();

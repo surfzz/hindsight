@@ -17,6 +17,10 @@ pub struct Settings {
     #[serde(default)]
     pub input_overlay: InputOverlay,
     pub onboarded: bool,
+    /// The last version whose "What's new" the user has seen. Empty for settings from
+    /// 1.2.36 and earlier, so people who update from those see it once too.
+    #[serde(default)]
+    pub seen_version: String,
 }
 
 /// The input overlay: the keys and mouse the user chose, drawn into clips and recordings.
@@ -187,6 +191,7 @@ impl Default for Settings {
             now_playing: NowPlaying::default(),
             input_overlay: InputOverlay::default(),
             onboarded: false,
+            seen_version: String::new(),
         }
     }
 }
@@ -540,6 +545,18 @@ mod tests {
         assert_eq!(s.recording.replay_seconds, 60);
         assert!(!s.audio.microphone);
         assert_eq!(s.version, 0);
+    }
+
+    #[test]
+    fn settings_from_before_whats_new_have_seen_no_version() {
+        let s: Settings = serde_json::from_str(r#"{"onboarded":true,"recording":{"fps":60}}"#).unwrap();
+        assert_eq!(s.seen_version, "");
+        let mut s = s;
+        s.seen_version = "1.2.38".into();
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains(r#""seenVersion":"1.2.38""#));
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.seen_version, "1.2.38");
     }
 
     #[test]

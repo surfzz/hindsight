@@ -19,6 +19,9 @@ pub struct MediaRegistry {
     cache: PathBuf,
     tools: Option<Tools>,
     files: Mutex<HashMap<String, PathBuf>>,
+    /// How many times a file was replaced in place this session. It goes into the
+    /// token, so the window asks again instead of showing what it kept of the old file.
+    generations: Mutex<HashMap<String, u32>>,
     probes: Mutex<HashMap<String, MediaInfo>>,
     busy: Mutex<HashSet<PathBuf>>,
     done: Condvar,
@@ -57,6 +60,7 @@ impl MediaRegistry {
             cache,
             tools,
             files: Mutex::default(),
+            generations: Mutex::default(),
             probes: Mutex::default(),
             busy: Mutex::default(),
             done: Condvar::new(),
@@ -64,7 +68,11 @@ impl MediaRegistry {
     }
 
     pub fn register(&self, path: &Path) -> String {
-        let token = token_for(path);
+        let base = token_for(path);
+        let token = match self.generations.lock().get(&base) {
+            Some(n) => format!("{base}r{n}"),
+            None => base,
+        };
         self.files
             .lock()
             .entry(token.clone())
@@ -212,7 +220,7 @@ impl MediaRegistry {
 
     pub fn forget(&self, path: &Path) {
         let token = token_for(path);
-        self.files.lock().remove(&token);
+        self.files.lock().retain(|t, _| !t.starts_with(&token));
         for folder in ["thumbs", "strips", "waves", "audio", "proxies"] {
             let Ok(entries) = std::fs::read_dir(self.cache.join(folder)) else {
                 continue;
@@ -223,6 +231,12 @@ impl MediaRegistry {
                 }
             }
         }
+    }
+
+    /// The file at `path` now has other contents: drop what was kept of the old one.
+    pub fn replaced(&self, path: &Path) {
+        self.forget(path);
+        *self.generations.lock().entry(token_for(path)).or_insert(0) += 1;
     }
 
     pub fn prune_cache(&self) {
@@ -295,7 +309,10 @@ fn content_type(path: &Path) -> &'static str {
         Some("ogg" | "opus") => "audio/ogg",
         Some("flac") => "audio/flac",
         Some("jpg" | "jpeg") => "image/jpeg",
-        Some("png") => "image/png",
+        Some("png" | "apng") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
         _ => "application/octet-stream",
     }
 }
@@ -341,8 +358,27 @@ fn respond(app: &AppHandle, request: &Request<Vec<u8>>) -> Result<Body> {
         ["wave", token, "both"] => serve(&media.waveform(token, None)?, request, true),
         ["wave", token, ..] => serve(&media.waveform(token, Some(number(2, 0)))?, request, true),
         ["audio", token, ..] => serve(&media.audio(token, number(2, 0))?, request, false),
+        ["image", token, ..] => whole(&media.resolve(token)?),
         _ => bail!("unknown path"),
     }
+}
+
+/// Pictures are read in one go by the editor, so they come whole rather
+/// than in the chunks a video player asks for.
+const IMAGE_LIMIT: u64 = 200 * 1024 * 1024;
+
+fn whole(path: &Path) -> Result<Body> {
+    let len = std::fs::metadata(path).context("The file cannot be opened")?.len();
+    if len > IMAGE_LIMIT {
+        bail!("The picture is too big");
+    }
+    let data = std::fs::read(path).context("The file cannot be opened")?;
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type(path))
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Cow::Owned(data))?)
 }
 
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {

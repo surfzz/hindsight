@@ -114,6 +114,7 @@ struct Shared {
 struct PictureCache {
     source: Option<(std::path::PathBuf, Option<std::time::SystemTime>)>,
     image: Option<Arc<hindsight_engine::grade::OverlayImage>>,
+    frames: Option<Arc<hindsight_engine::picture::Animation>>,
 }
 
 pub struct Controller {
@@ -199,37 +200,74 @@ impl Controller {
     pub fn apply_settings(&self, settings: Settings) {
         *self.settings.lock() = settings.clone();
         if let Some(r) = self.recorder() {
-            r.set_picture(self.picture_overlay(&settings));
+            self.give_picture(&r, &settings);
         }
         let _ = self.tx.send(Command::Settings(Box::new(settings)));
     }
 
-    /// The user's overlay picture as it should be drawn, or nothing when it is off or cannot be
-    /// read. The file is read again only when its path or its last change time is new.
-    fn picture_overlay(&self, s: &Settings) -> Option<hindsight_engine::grade::Overlay> {
+    /// Hands the user's overlay picture to `recorder`, moving or still, or takes it away.
+    fn give_picture(&self, recorder: &Recorder, s: &Settings) {
+        let (picture, frames) = self.picture_overlay(s);
+        recorder.set_moving_picture(picture, frames);
+    }
+
+    /// The user's overlay picture as it should be drawn, and all its frames when it moves, or
+    /// nothing when it is off or cannot be read. The file is read again only when its path or its
+    /// last change time is new.
+    fn picture_overlay(
+        &self,
+        s: &Settings,
+    ) -> (Option<hindsight_engine::grade::Overlay>, Option<Arc<hindsight_engine::picture::Animation>>) {
+        use hindsight_engine::picture;
         let p = &s.recording.picture;
         if !p.wanted() {
-            return None;
+            return (None, None);
         }
         let path = std::path::PathBuf::from(p.path.trim());
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let mut cache = self.picture.lock();
         let source = (path.clone(), stamp);
         if cache.source.as_ref() != Some(&source) {
-            cache.image = match hindsight_engine::picture::load(&path, hindsight_engine::picture::MAX_SIDE) {
-                Ok(image) => {
-                    log::info!("overlay picture {}x{}", image.width, image.height);
-                    Some(Arc::new(image))
+            let moving = match self.library.tools() {
+                Ok(tools) => picture::load_animation(&path, &tools.ffmpeg, picture::MAX_SIDE),
+                Err(_) => Ok(None),
+            };
+            (cache.image, cache.frames) = match moving {
+                Ok(Some(a)) if !a.is_empty() => {
+                    log::info!(
+                        "overlay picture moves: {} frames, {} ms loop, {}x{}, {:.1} MB",
+                        a.len(),
+                        a.loop_ms(),
+                        a.frames[0].width,
+                        a.frames[0].height,
+                        a.bytes() as f64 / 1048576.0
+                    );
+                    (Some(a.frames[0].clone()), Some(Arc::new(a)))
                 }
+                Ok(_) => match picture::load(&path, picture::MAX_SIDE) {
+                    Ok(image) => {
+                        log::info!("overlay picture {}x{}", image.width, image.height);
+                        (Some(Arc::new(image)), None)
+                    }
+                    Err(e) => {
+                        log::warn!("{e}; clips are saved without it");
+                        (None, None)
+                    }
+                },
                 Err(e) => {
                     log::warn!("{e}; clips are saved without it");
-                    None
+                    (None, None)
                 }
             };
             cache.source = Some(source);
         }
-        let image = cache.image.clone()?;
-        Some(hindsight_engine::picture::overlay(image, &p.position, p.x, p.y, p.size, p.opacity, p.margin))
+        let Some(image) = cache.image.clone() else {
+            return (None, None);
+        };
+        (
+            Some(picture::overlay(image, &p.position, p.x, p.y, p.size, p.opacity, p.margin)),
+            cache.frames.clone(),
+        )
     }
 
     pub fn session_view(&self) -> Option<(u32, Option<String>)> {
@@ -1054,7 +1092,7 @@ impl Worker {
                 recorder.set_app_gains(crate::appaudio::recording_gains(s));
                 recorder.set_overlay(self.me.overlay.lock().clone());
                 recorder.set_input(self.me.input.lock().clone());
-                recorder.set_picture(self.me.picture_overlay(s));
+                self.me.give_picture(&recorder, s);
                 log::info!(
                     "capturing {} with {} at {}x{}@{}",
                     d.name,

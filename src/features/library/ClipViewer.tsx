@@ -22,12 +22,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEv
 import { useQuery } from "@tanstack/react-query";
 import { attempt, useApp } from "@/app/store";
 import { Button, IconButton } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
+import { confirm, Dialog } from "@/components/ui/dialog";
 import { Segmented, Slider, Switch } from "@/components/ui/form";
 import { Badge, Spinner } from "@/components/ui/misc";
+import { useEditor } from "@/features/editor/model/store";
 import { api, media, on } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { bytes, clamp, duration, fpsLabel, fullDate, resolutionLabel, timecode } from "@/lib/format";
+import { bytes, clamp, duration, fpsLabel, fullDate, plural, resolutionLabel, timecode } from "@/lib/format";
 import { isTyping, useLatest, useSize } from "@/lib/hooks";
 import type { Clip } from "@/lib/types";
 import { changeGame, deleteClips, editClips, renameClip, setFavorite, trashLabel } from "./actions";
@@ -70,7 +71,7 @@ export function ClipViewer() {
     >
       {clip && (
         <Player
-          key={clip.id}
+          key={`${clip.id}-${clip.token}`}
           clip={clip}
           onClose={close}
           onPrevious={index > 0 ? () => step(-1) : undefined}
@@ -110,6 +111,9 @@ function Player({
   ]);
   const [lossless, setLossless] = useState(false);
   const [saving, setSaving] = useState<number | null>(null);
+  const [replacing, setReplacing] = useState<number | null>(null);
+  const busy = saving !== null || replacing !== null;
+  const owned = clip.kind !== "import";
   const [reading, setReading] = useState<Reading | null>(null);
   const frame = 1 / (clip.fps || 60);
   const trimmed = range[0] > 0.02 || range[1] < full - 0.02;
@@ -248,6 +252,81 @@ function Player({
         action: { label: "Open it", run: () => useApp.getState().openViewer(made.id) },
       });
     }
+  };
+
+  const replaceOriginal = async () => {
+    const [from, to] = [Math.round(range[0] * 1000), Math.round(range[1] * 1000)];
+    const { toast } = useApp.getState();
+    const plan = await attempt("Could not replace the original", () => api.replacePlan(clip.id, from, to));
+    if (!plan) return;
+    if (plan.blocked) {
+      toast({ level: "error", title: "The original can't be replaced", detail: plan.blocked });
+      return;
+    }
+    const ok = await confirm({
+      title: "Replace the original clip?",
+      danger: true,
+      confirm: "Replace original",
+      body: (
+        <div className="grid gap-2">
+          <p>
+            Only {timecode(range[0])} to {timecode(range[1])} is kept ({timecode(range[1] - range[0])}
+            {lossless ? ", the start moves back to the nearest keyframe" : ""}). The whole original goes to the
+            Recycle Bin, so you can still get it back from there.
+          </p>
+          <p>The name, favorite, collections and game stay as they are.</p>
+          {plan.projects.length > 0 && (
+            <p>
+              {plan.projects.length === 1 ? "The editor project" : `${plural(plan.projects.length, "editor project")}`}{" "}
+              {plan.projects.map((n) => `“${n}”`).join(", ")} {plan.projects.length === 1 ? "uses" : "use"} this clip
+              and will be moved to match, so nothing in {plan.projects.length === 1 ? "it" : "them"} shifts.
+            </p>
+          )}
+        </div>
+      ),
+    });
+    if (!ok) return;
+    await useEditor
+      .getState()
+      .flush()
+      .catch(() => undefined);
+    const before = src;
+    video.current?.pause();
+    setSrc(null);
+    setReplacing(0);
+    const stop = on("trim-progress", setReplacing);
+    const done = await attempt("Could not replace the original", () => api.replaceClip(clip.id, from, to, lossless));
+    stop();
+    setReplacing(null);
+    if (!done) {
+      setSrc(before);
+      return;
+    }
+    const editor = useEditor.getState();
+    if (editor.media[clip.path]) {
+      const known = { ...editor.media };
+      delete known[clip.path];
+      useEditor.setState({ media: known });
+    }
+    if (editor.project && done.projects.includes(editor.project.id)) {
+      await attempt("Could not reload the editor project", () => editor.openProject(editor.project!.id));
+    }
+    toast(
+      done.keptOriginal
+        ? {
+            level: "info",
+            title: "Original replaced",
+            detail: `The old file could not go to the Recycle Bin, so it was kept as ${done.keptOriginal}`,
+          }
+        : {
+            level: "success",
+            title: "Original replaced",
+            detail:
+              done.projects.length > 0
+                ? `The old file is in the Recycle Bin. ${plural(done.projects.length, "editor project")} moved to match.`
+                : "The old file is in the Recycle Bin.",
+          },
+    );
   };
 
   return (
@@ -478,8 +557,19 @@ function Player({
               Drag the handles under the video, or press I and O at the start and end.
             </p>
             <div className="mt-3 grid gap-2">
-              <Button variant="primary" disabled={!trimmed || saving !== null} onClick={() => void saveCopy()}>
+              <Button variant="primary" disabled={!trimmed || busy} onClick={() => void saveCopy()}>
                 {saving !== null ? `Saving ${Math.round(saving * 100)}%` : "Save as new clip"}
+              </Button>
+              <Button
+                disabled={!trimmed || busy || !owned}
+                title={
+                  owned
+                    ? "Cut the clip's own file down to the selection. The original goes to the Recycle Bin."
+                    : "Hindsight never changes files you imported. Save the trim as a new clip instead."
+                }
+                onClick={() => void replaceOriginal()}
+              >
+                {replacing !== null ? `Replacing ${Math.round(replacing * 100)}%` : "Replace original"}
               </Button>
               <label className="flex items-center justify-between gap-3 text-xs text-dim">
                 <span>
@@ -506,6 +596,7 @@ function Player({
               </div>
               <p className="text-xs text-faint">
                 Applying hides the rest without changing the file. Reset brings it back.
+                {owned && " Replacing cuts the file itself and sends the original to the Recycle Bin."}
               </p>
             </div>
           </div>
@@ -628,7 +719,7 @@ function TrimBar({
   onSeek: (t: number) => void;
 }) {
   const [bar, size] = useSize<HTMLDivElement>();
-  const strip = useMemo(() => media.strip(clip.token, STRIP), [clip.token]);
+  const strip = useMemo(() => `${media.strip(clip.token, STRIP)}?v=${clip.size}`, [clip.token, clip.size]);
   const at = (e: PointerEvent) => {
     const r = bar.current!.getBoundingClientRect();
     return clamp((e.clientX - r.left) / r.width, 0, 1) * full;
