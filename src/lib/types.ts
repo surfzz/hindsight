@@ -295,6 +295,7 @@ export interface Settings {
     shrinkAfterDays: number;
   };
   nowPlaying: NowPlaying;
+  inputOverlay: InputOverlay;
   onboarded: boolean;
   version: number;
 }
@@ -317,6 +318,69 @@ export interface NowPlaying {
   browsers: boolean;
   /** How see-through the Glass card is, from 0 (nearly solid) to 100 (clearest). */
   glass: number;
+}
+
+/** One key on the input overlay, on a grid of key widths. `code` is a `KeyboardEvent.code`. */
+export interface InputKey {
+  code: string;
+  x: number;
+  y: number;
+  w: number;
+}
+
+export type InputPreset = "full" | "wasd" | "fps" | "obby" | "custom";
+export type InputPosition = "bottom-left" | "bottom-right" | "top-left" | "top-right" | "custom";
+
+/** The input overlay: chosen keys and mouse, drawn into clips and recordings, never stored. */
+export interface InputOverlay {
+  enabled: boolean;
+  preset: InputPreset;
+  keys: InputKey[];
+  mouse: boolean;
+  /** The pad beside the mouse buttons. */
+  movement: boolean;
+  /** A short fading trail in the pad. */
+  trail: boolean;
+  /** How far the mouse moved this session, in the pad's corner. */
+  distance: boolean;
+  /** The mouse's DPI, to work out the distance. */
+  dpi: number;
+  /** Clicks per second in the left and right button. */
+  cps: boolean;
+  /** What keys and buttons light up in, as `#rrggbb`, or "" for the theme's accent. */
+  keyColor: string;
+  /** The trail's colour, as `#rrggbb`, or "" for the theme's text colour. */
+  trailColor: string;
+  position: InputPosition;
+  x: number;
+  y: number;
+  /** Percent of the normal size, 50 to 200. */
+  size: number;
+  /** Percent, 20 to 100. */
+  opacity: number;
+}
+
+/** What the input overlay lights up right now, each level from 0 (at rest) to 1 (held). */
+export interface InputLive {
+  keys: number[];
+  left: number;
+  right: number;
+  wheel: number;
+  /** The mouse trail, oldest to newest: x (-aspect to aspect), y (-1 to 1) and freshness (0 to 1). */
+  trail: [number, number, number][];
+  /** Like "6.21 m", or null when hidden. */
+  distance: string | null;
+  /** Clicks in the last second, left and right, when they are shown. */
+  cps: [number, number] | null;
+}
+
+/** The theme colours the input overlay is drawn in, as `#rrggbb`. */
+export interface InputTheme {
+  surface: string;
+  ink: string;
+  accent: string;
+  accentInk: string;
+  light: boolean;
 }
 
 export interface NowPlayingPreview {

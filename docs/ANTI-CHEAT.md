@@ -14,6 +14,7 @@ built so that there is nothing to find, not so that something is harder to find.
 | Recognise a game | The foreground window's title and its program's file name (`PROCESS_QUERY_LIMITED_INFORMATION`, what Task Manager uses; the handle is closed at once) | No memory access is asked for |
 | Notice that a game started | `SetWinEventHook` with `WINEVENT_OUTOFCONTEXT`, which runs in Hindsight | No code enters other programs |
 | Hotkeys | `RegisterHotKey`, and `GetAsyncKeyState` for the keys of your hotkeys, 40 times a second, as OBS does: while a captured game has the focus, or if another program holds the combination. While you set a new hotkey in Settings, all keys are read this way, so that combinations like Alt+Z that another program holds can be chosen. | No keyboard hook |
+| Input overlay (off unless you turn it on; read only while capturing with it on, or while its Settings tab is open) | `GetAsyncKeyState` for only the keys on the overlay and the mouse buttons, about 250 times a second, and Raw Input for mouse movement and the wheel, received by a hidden window of Hindsight's own. The keyboard is never registered for Raw Input. Nothing is saved or logged. | No hook, nothing injected |
 | Notice display changes | A hidden window of its own that receives what Windows broadcasts: resolution changes, display on and off, lock and unlock, sleep | No |
 | Read text | Windows' OCR, on a frame of a saved clip | No. It never looks at a running game. |
 | Show "Clip saved" | An ordinary small window, created for two seconds and then destroyed | No. It is not drawn into the game. |
@@ -26,8 +27,9 @@ built so that there is nothing to find, not so that something is harder to find.
   `SetWindowsHookEx`) is even linked into `hindsight.exe`.
 * No fake input. The window library can press Alt to get the focus; Hindsight does not use
   that path.
-* No raw mouse or keyboard input. The window library registers for it by default; Hindsight
-  switches it off.
+* No raw keyboard input, and no raw mouse input unless the input overlay is on. The window
+  library registers for both by default; Hindsight switches that off. The input overlay registers
+  the mouse only, on a hidden window of its own, and stops when it is turned off.
 * No hiding. The window that shows messages is named, visible to screen captures, and gone
   between messages. The program has its real name, icon, and version information.
 
@@ -58,5 +60,6 @@ Before a release, the list of functions the program links should still contain n
 objdump -p "$env:CARGO_TARGET_DIR\release\hindsight.exe" | Select-String 'ReadProcessMemory|WriteProcessMemory|VirtualAllocEx|CreateRemoteThread|SetWindowsHookEx|SetThreadContext'
 ```
 
-`SendInput`, `GetRawInputData`, and `SetWindowDisplayAffinity` do show up in a full list: the
-window library contains them, and Hindsight never calls that code.
+`SendInput` and `SetWindowDisplayAffinity` do show up in a full list: the window library contains
+them, and Hindsight never calls that code. `GetRawInputData` shows up too; Hindsight calls it only
+for the input overlay's mouse movement.

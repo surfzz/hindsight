@@ -264,6 +264,47 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
             num("--picture-margin", 2.0) as f32,
         )));
     }
+    // A folder of input overlay pictures, shown one after another while recording, like the app
+    // hands the capture a new picture whenever a key or the mouse changes.
+    let mut input_frames: Vec<Arc<hindsight_engine::grade::OverlayImage>> = Vec::new();
+    if let Some(dir) = get("--input-frames") {
+        let mut files: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "png")).collect();
+        files.sort();
+        for f in files {
+            input_frames.push(Arc::new(hindsight_engine::picture::load(&f, hindsight_engine::picture::MAX_SIDE)?));
+        }
+        println!("input frames: {}", input_frames.len());
+    }
+    let input_file = get("--input-image").or_else(|| (!input_frames.is_empty()).then(String::new));
+    let mut input_slot: Option<hindsight_engine::grade::Overlay> = None;
+    if let Some(file) = input_file {
+        // The input overlay's own slot, placed the way the app places it: a picture drawn for a
+        // 1080p frame, at the bottom left unless asked otherwise.
+        let image = match input_frames.first() {
+            Some(first) => first.clone(),
+            None => Arc::new(hindsight_engine::picture::load(std::path::Path::new(&file), hindsight_engine::picture::MAX_SIDE)?),
+        };
+        println!("input overlay: {}x{}", image.width, image.height);
+        let (x, ax, y, ay) = match get("--input-at").as_deref() {
+            Some("top-left") => (0.018, 0.0, 0.03, 0.0),
+            Some("top-right") => (0.982, 1.0, 0.03, 0.0),
+            Some("bottom-right") => (0.982, 1.0, 0.97, 1.0),
+            _ => (0.018, 0.0, 0.97, 1.0),
+        };
+        let height = image.height as f32 / num("--input-base", 1080.0) as f32;
+        let slot = hindsight_engine::grade::Overlay {
+            image,
+            x,
+            y,
+            anchor: (ax, ay),
+            height,
+            alpha: num("--input-opacity", 0.9) as f32,
+            by_width: false,
+            margin: 0.0,
+        };
+        rec.set_input(Some(slot.clone()));
+        input_slot = Some(slot);
+    }
     let seconds = num("--seconds", 10.0);
     if let Some(file) = get("--sound") {
         let beside = has("--beside");
@@ -292,6 +333,16 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
         std::thread::sleep(Duration::from_secs_f64(seconds / 3.0));
         rec.pause_recording(false)?;
         std::thread::sleep(Duration::from_secs_f64(seconds / 3.0));
+    } else if let (Some(slot), false) = (&input_slot, input_frames.is_empty()) {
+        let every = Duration::from_secs_f64(1.0 / num("--input-fps", 60.0).max(1.0));
+        let mut i = 0usize;
+        while t0.elapsed().as_secs_f64() < seconds {
+            let image = input_frames[i % input_frames.len()].clone();
+            rec.set_input(Some(hindsight_engine::grade::Overlay { image, ..slot.clone() }));
+            i += 1;
+            std::thread::sleep(every);
+        }
+        println!("input frames shown: {i}");
     } else {
         std::thread::sleep(Duration::from_secs_f64(seconds));
     }

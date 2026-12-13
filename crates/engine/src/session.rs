@@ -93,14 +93,16 @@ struct CaptureControl {
     grade: Mutex<Grade>,
     /// The user's own picture, drawn first.
     picture: Mutex<Option<Overlay>>,
+    /// The keys and mouse the user chose to show, drawn over the picture.
+    input: Mutex<Option<Overlay>>,
     /// Now playing, drawn on top.
     overlay: Mutex<Option<Overlay>>,
 }
 
 impl CaptureControl {
-    fn layers(&self) -> [Option<Overlay>; 2] {
+    fn layers(&self) -> [Option<Overlay>; 3] {
         let visible = |o: &Option<Overlay>| o.clone().filter(|o| o.alpha > 0.002);
-        [visible(&self.picture.lock()), visible(&self.overlay.lock())]
+        [visible(&self.picture.lock()), visible(&self.input.lock()), visible(&self.overlay.lock())]
     }
 }
 
@@ -469,7 +471,7 @@ impl Recorder {
                 converter,
                 grader: None,
                 grader_failed: false,
-                applied: Look { grade: v.grade, overlay: [None, None] },
+                applied: Look { grade: v.grade, overlay: [None, None, None] },
                 last_frame: None,
                 encoder,
                 hub: hub.clone(),
@@ -570,6 +572,11 @@ impl Recorder {
 
     pub fn set_overlay(&self, overlay: Option<Overlay>) {
         *self.capture.overlay.lock() = overlay;
+    }
+
+    /// The input overlay (keys and mouse), burned in between the picture and the now playing card.
+    pub fn set_input(&self, input: Option<Overlay>) {
+        *self.capture.input.lock() = input;
     }
 
     /// The user's picture, burned into every frame from now on, under the now playing card.
@@ -761,7 +768,7 @@ enum Exit {
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
     grade: Grade,
-    overlay: [Option<OverlayKey>; 2],
+    overlay: [Option<OverlayKey>; 3],
 }
 
 struct VideoPipeline {
@@ -819,7 +826,7 @@ impl VideoPipeline {
         let Some(grader) = self.grader.as_mut() else {
             return texture.clone();
         };
-        match grader.apply(texture, size, crop, grade, &[layers[0].as_ref(), layers[1].as_ref()]) {
+        match grader.apply(texture, size, crop, grade, &[layers[0].as_ref(), layers[1].as_ref(), layers[2].as_ref()]) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("capture: color settings failed: {e}");

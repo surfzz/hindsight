@@ -81,6 +81,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         system::app_info,
         system::startup_state,
         system::now_playing_preview,
+        system::input_overlay_watch,
+        system::input_overlay_theme,
         system::play_clip_sound,
         system::simulate_capture_fault,
         system::list_audio_apps,

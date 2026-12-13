@@ -126,6 +126,7 @@ pub struct Controller {
     rx: Mutex<Option<Receiver<Command>>>,
     mic_muted: AtomicBool,
     overlay: Mutex<Option<hindsight_engine::grade::Overlay>>,
+    input: Mutex<Option<hindsight_engine::grade::Overlay>>,
     picture: Mutex<PictureCache>,
     saving: AtomicBool,
     closing: AtomicBool,
@@ -145,6 +146,7 @@ impl Controller {
             rx: Mutex::new(Some(rx)),
             mic_muted: AtomicBool::new(false),
             overlay: Mutex::new(None),
+            input: Mutex::new(None),
             picture: Mutex::new(PictureCache::default()),
             saving: AtomicBool::new(false),
             closing: AtomicBool::new(false),
@@ -248,6 +250,21 @@ impl Controller {
         if let Some(r) = self.recorder() {
             r.set_overlay(overlay);
         }
+    }
+
+    /// The input overlay (chosen keys and mouse), burned into the clips of this and later sessions.
+    pub fn set_input_overlay(&self, overlay: Option<hindsight_engine::grade::Overlay>) {
+        *self.input.lock() = overlay.clone();
+        if let Some(r) = self.recorder() {
+            r.set_input(overlay);
+        }
+    }
+
+    /// Frame rate and height of the running capture, for the input overlay's size and pace.
+    pub fn session_pace(&self) -> Option<(u32, u32)> {
+        let shared = self.shared.lock();
+        let info = shared.session.as_ref()?.recorder.info();
+        Some((info.fps, info.height))
     }
 
     pub fn refresh(&self) {
@@ -1036,6 +1053,7 @@ impl Worker {
                 recorder.set_mic_muted(self.me.mic_muted.load(Relaxed));
                 recorder.set_app_gains(crate::appaudio::recording_gains(s));
                 recorder.set_overlay(self.me.overlay.lock().clone());
+                recorder.set_input(self.me.input.lock().clone());
                 recorder.set_picture(self.me.picture_overlay(s));
                 log::info!(
                     "capturing {} with {} at {}x{}@{}",

@@ -128,6 +128,9 @@ fn virtual_key(name: &str) -> Option<u32> {
         "delete" => 0x2E,
         "pause" => 0x13,
         "scrolllock" => 0x91,
+        // Windows still flips Caps Lock when it fires; stopping that needs a keyboard hook,
+        // which games' anti-cheat can flag, so it is left as Windows does it.
+        "capslock" => 0x14,
         "numadd" => 0x6B,
         "numsubtract" => 0x6D,
         "nummultiply" => 0x6A,
@@ -298,10 +301,10 @@ fn known_owner(mods: HOT_KEY_MODIFIERS, vk: u32) -> &'static str {
 }
 
 fn key_name(vk: u32) -> Option<String> {
-    const NAMED: [(u32, &str); 30] = [
+    const NAMED: [(u32, &str); 31] = [
         (0x20, "Space"), (0x21, "PageUp"), (0x22, "PageDown"), (0x23, "End"), (0x24, "Home"),
         (0x25, "Left"), (0x26, "Up"), (0x27, "Right"), (0x28, "Down"), (0x2C, "PrintScreen"),
-        (0x2D, "Insert"), (0x2E, "Delete"), (0x13, "Pause"), (0x91, "ScrollLock"),
+        (0x2D, "Insert"), (0x2E, "Delete"), (0x13, "Pause"), (0x91, "ScrollLock"), (0x14, "CapsLock"),
         (0x6B, "NumAdd"), (0x6D, "NumSubtract"), (0x6A, "NumMultiply"), (0x6F, "NumDivide"),
         (0x6E, "NumDecimal"), (0xBA, ";"), (0xBB, "="), (0xBC, ","), (0xBD, "-"), (0xBE, "."),
         (0xBF, "/"), (0xC0, "`"), (0xDB, "["), (0xDC, "\\"), (0xDD, "]"), (0xDE, "'"),
@@ -484,6 +487,17 @@ mod tests {
     }
 
     #[test]
+    fn caps_lock_works_alone_and_with_modifiers() {
+        assert_eq!(parse("CapsLock"), Some((HOT_KEY_MODIFIERS(0), 0x14)));
+        assert_eq!(parse("capslock"), Some((HOT_KEY_MODIFIERS(0), 0x14)));
+        assert_eq!(parse("Ctrl+CapsLock"), Some((MOD_CONTROL, 0x14)));
+        assert_eq!(key_name(0x14).as_deref(), Some("CapsLock"));
+        assert!(parse("Caps Lock").is_none());
+        // In a game it still fires with Shift, Ctrl or Alt held.
+        assert_eq!(extras(HOT_KEY_MODIFIERS(0), 0x14).len(), 7);
+    }
+
+    #[test]
     fn other_modifiers_may_be_held_in_a_game() {
         let e = b'E' as u32;
         let all: Vec<_> = extras(MOD_CONTROL, e).into_iter().map(|x| x.1).collect();
@@ -517,7 +531,7 @@ mod tests {
 
     #[test]
     fn keys_read_directly_are_named_as_settings_name_them() {
-        for name in ["Z", "7", "F8", "F24", "Num3", "Space", "PageUp", "NumAdd", "\\", "'"] {
+        for name in ["Z", "7", "F8", "F24", "Num3", "Space", "PageUp", "NumAdd", "CapsLock", "\\", "'"] {
             let (_, vk) = parse(&format!("Alt+{name}")).unwrap();
             assert_eq!(key_name(vk).as_deref(), Some(name));
         }

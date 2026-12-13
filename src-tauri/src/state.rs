@@ -93,7 +93,8 @@ impl AppState {
         self.settings.read().clone()
     }
 
-    pub fn update_settings(&self, mut next: Settings) -> Result<Settings> {
+    pub fn update_settings(&self, next: Settings) -> Result<Settings> {
+        let mut next = next.sanitized();
         let previous = self.settings();
         crate::appaudio::prepare(&previous, &mut next);
         self.store.save_settings(&next)?;
@@ -114,6 +115,7 @@ impl AppState {
         crate::overlay::set_accent(&next.general.accent);
         crate::sound::set_volume(next.general.sound_volume);
         crate::nowplaying::apply(&next);
+        crate::inputs::apply(&next);
         crate::appaudio::apply(&previous, &next);
         crate::tray::set_startup(&self.app, next.general.launch_on_startup);
         self.controller.apply_settings(next.clone());

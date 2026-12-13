@@ -90,6 +90,8 @@ export const api = {
   playClipSound: (volume: number) => invoke<void>("play_clip_sound", { volume }),
   startupState: () => invoke<T.StartupState>("startup_state"),
   nowPlayingPreview: (config: T.NowPlaying) => invoke<T.NowPlayingPreview | null>("now_playing_preview", { config }),
+  inputOverlayWatch: (on: boolean) => invoke<void>("input_overlay_watch", { on }),
+  inputOverlayTheme: (colors: T.InputTheme) => invoke<void>("input_overlay_theme", { colors }),
   perfSample: () => invoke<T.PerfSample>("perf_sample"),
   perfStop: () => invoke<void>("perf_stop"),
   readText: (id: number, seconds: number, area: { x: number; y: number; w: number; h: number }) =>
@@ -117,6 +119,7 @@ export interface Events {
   export: T.ExportJob;
   "trim-progress": number;
   "proxy-progress": [string, number];
+  "input-overlay-live": T.InputLive;
 }
 
 export function on<K extends keyof Events>(event: K, handler: (payload: Events[K]) => void) {

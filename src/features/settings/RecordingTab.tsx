@@ -11,6 +11,7 @@ import type { Settings } from "@/lib/types";
 import { GameColors } from "./GameColors";
 import { OverlayPicture } from "./OverlayPicture";
 import { Group, Row, Toggle, useSettings } from "./parts";
+import { ReplayLength } from "./ReplayLength";
 import { applyPreset, bitrateFor, PRESETS } from "./presets";
 
 const MODES: {
@@ -206,15 +207,15 @@ export function RecordingTab() {
 
       <Group title="Instant replay">
         <Row label="Replay length" hint="How far back the save hotkey reaches.">
-          <Segmented
-            label="Replay length"
+          <ReplayLength
             value={r.replaySeconds}
+            bufferMb={s.storage.bufferMaxMb}
+            kbps={kbps}
             onChange={(v) =>
               patch((d) => {
                 d.recording.replaySeconds = v;
               })
             }
-            options={[15, 30, 60, 90, 120].map((v) => ({ value: v, label: `${v} s` }))}
           />
         </Row>
         <Toggle

@@ -41,6 +41,7 @@ import {
   duration,
   fpsLabel,
   fullDate,
+  keyLabel,
   relativeDate,
   resolutionLabel,
 } from "@/lib/format";
@@ -148,7 +149,7 @@ export function RecordingsPage() {
               <>
                 , or{" "}
                 <Kbd className="mx-0.5 align-middle text-ink">
-                  {recordHotkey}
+                  {keyLabel(recordHotkey)}
                 </Kbd>{" "}
                 in a game
               </>
@@ -357,7 +358,7 @@ function RecordCard() {
                         {" "}
                         Press{" "}
                         <Kbd className="mx-0.5 align-middle text-ink">
-                          {keys.toggleRecording}
+                          {keyLabel(keys.toggleRecording)}
                         </Kbd>{" "}
                         to start and stop from inside a game.
                       </>

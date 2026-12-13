@@ -1,4 +1,4 @@
-import type { Settings } from "./types";
+import type { InputTheme, Settings } from "./types";
 
 type General = Settings["general"];
 type Rgb = [number, number, number];
@@ -192,10 +192,46 @@ export function applyTheme(g: General) {
     root.dataset.scheme = g.theme === "white" || g.theme === "pink" ? "light" : "dark";
   }
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => saveBoot(g), 300);
+  saveTimer = window.setTimeout(() => {
+    saveBoot(g);
+    for (const fn of settled) fn();
+  }, 300);
 }
 
 let saveTimer: number | undefined;
+const settled = new Set<() => void>();
+
+/** Runs `fn` each time a new theme has been applied and its colours can be read. */
+export function whenThemeSettles(fn: () => void) {
+  settled.add(fn);
+  return () => void settled.delete(fn);
+}
+
+/** A theme token as `#rrggbb`, solid, whatever colour syntax the stylesheet uses. */
+function solid(value: string, fallback: string) {
+  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!ctx || !value) return fallback;
+  ctx.fillStyle = fallback;
+  ctx.fillStyle = value;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  if (!a) return fallback;
+  return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+/** The colours the input overlay is drawn in: the theme's key surface, text and accent. */
+export function inputThemeColors(): InputTheme {
+  const root = document.documentElement;
+  const css = getComputedStyle(root);
+  const read = (name: string) => css.getPropertyValue(name).trim();
+  return {
+    surface: solid(read("--raised"), "#212429"),
+    ink: solid(read("--ink"), "#eceef2"),
+    accent: solid(read("--accent"), "#4c7dff"),
+    accentInk: solid(read("--accent-ink"), "#ffffff"),
+    light: root.dataset.scheme === "light",
+  };
+}
 
 /** Saves what the loading screen needs to draw this theme before the app has loaded. */
 function saveBoot(g: General) {

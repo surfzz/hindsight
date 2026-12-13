@@ -8,6 +8,7 @@ mod dragout;
 mod exports;
 mod hotkeys;
 mod imaging;
+mod inputs;
 mod library;
 mod logging;
 mod media;
@@ -68,6 +69,8 @@ fn main() {
             appaudio::start(&settings);
             nowplaying::apply(&settings);
             nowplaying::start(&handle);
+            inputs::apply(&settings);
+            inputs::start(&handle);
             library::start_maintenance(&handle);
             let g = &settings.general;
             startup::refresh(g.launch_on_startup, g.start_minimized);

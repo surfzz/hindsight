@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.2.32.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.2.35.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.2.32.exe
+Get-FileHash .\Hindsight-Setup-1.2.35.exe
 ```
 
 ## Is it safe?
@@ -29,13 +29,14 @@ The source is here so anyone can check. In short:
 
 * **No network code.** The app includes no networking library, so it cannot send or receive
   anything. Open Resource Monitor, Network tab, while it runs: Hindsight has no connections.
-* **No keylogging.** It only looks at the keys of your own hotkeys. Nothing is stored or sent.
+* **No keylogging.** It only looks at the keys of your own hotkeys and, if you turn on the input
+  overlay, the keys you put on it and your mouse. Nothing you press is stored, logged, or sent.
 * **Nothing injected into games.** It records with Windows Graphics Capture, the interface
   Snipping Tool and Teams use. See [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.md).
 * **Your clips stay on your PC.** There is no account and no cloud.
 
-* **Instant replay**: the last 15, 30, 60, 90, or 120 seconds, saved in about 0.2 s without
-  re-encoding.
+* **Instant replay**: the last 15, 30, 60, 90, or 120 seconds, or any length from 5 seconds to
+  10 minutes, saved in about 0.2 s without re-encoding.
 * **No repeated footage**: save 30 seconds, press again 5 seconds later, and the second clip is the
   5 seconds since. Can be turned off in Settings.
 * **Manual recording** with pause and crash-safe files.
@@ -61,6 +62,13 @@ The source is here so anyone can check. In short:
   Shown when the song changes or the whole time, colored from the cover art or your own color, with
   an equalizer that follows the music. Read from Windows' media controls and the player's own
   sound, on your PC.
+* **Input overlay**: show the keys you press and your mouse in your clips and recordings, so
+  viewers can follow along. Keys, M1 and M2 with clicks per second, and a mouse pad with a short
+  trail and roughly how far the mouse moved. Pick a layout or your own keys, and the colors keys
+  and the trail light up in. It is drawn into the video, not onto your screen, and is off until
+  you turn it on. Only the keys on the overlay and your mouse are read, with no hooks and nothing
+  injected into games, and nothing you press is saved or logged. Anyone who watches a clip sees
+  the keys you pressed, so leave it off when you type something private.
 * **Zoom while watching**: scroll over a clip to zoom in where the cursor is, drag to look around,
   0 to go back.
 * **Library** with search, filters, favorites, collections, hover previews, and import.
@@ -90,6 +98,8 @@ What it does and does not do around games: [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.
 | Alt+F6 | Pause or resume recording |
 | Alt+F11 | Mute or unmute microphone |
 | Alt+F12 | Open Hindsight |
+
+Caps Lock works as a hotkey too. Windows still turns capitals on and off when you press it.
 
 Closing the window keeps capture running in the tray. Quit from the tray icon. To have it ready
 after every restart, turn on **Start with Windows** in Settings, in the tray menu, or in the
@@ -149,7 +159,7 @@ crates/engine        capture, encoding, audio, replay buffer, MP4 writing. No UI
 crates/media         everything that runs FFmpeg
 crates/store         SQLite library, projects, settings
 crates/setup         the installer and uninstaller
-src-tauri            the app: commands, capture control, tray, hotkeys, overlay, exports
+src-tauri            the app: commands, capture control, tray, hotkeys, overlays, exports
 src                  React interface, one folder per feature
 scripts              toolchain, installer build, benchmark, verification
 ```

@@ -1,4 +1,4 @@
-import { Gauge, HardDrive, Info, Keyboard, Mic, Music2, SlidersHorizontal, Video } from "lucide-react";
+import { Gauge, HardDrive, Info, Keyboard, Mic, MousePointerClick, Music2, SlidersHorizontal, Video } from "lucide-react";
 import type { ReactNode } from "react";
 import { useApp } from "@/app/store";
 import { cn } from "@/lib/cn";
@@ -6,6 +6,7 @@ import { AboutTab } from "./AboutTab";
 import { AudioTab } from "./AudioTab";
 import { GeneralTab } from "./GeneralTab";
 import { HotkeysTab } from "./HotkeysTab";
+import { InputOverlayTab } from "./InputOverlayTab";
 import { NowPlayingTab } from "./NowPlayingTab";
 import { PerformanceTab } from "./PerformanceTab";
 import { RecordingTab } from "./RecordingTab";
@@ -16,6 +17,7 @@ const tabs: { id: string; label: string; icon: ReactNode; view: () => ReactNode 
   { id: "recording", label: "Recording", icon: <Video />, view: () => <RecordingTab /> },
   { id: "audio", label: "Audio", icon: <Mic />, view: () => <AudioTab /> },
   { id: "now-playing", label: "Now playing", icon: <Music2 />, view: () => <NowPlayingTab /> },
+  { id: "input-overlay", label: "Input overlay", icon: <MousePointerClick />, view: () => <InputOverlayTab /> },
   { id: "hotkeys", label: "Hotkeys", icon: <Keyboard />, view: () => <HotkeysTab /> },
   { id: "storage", label: "Storage", icon: <HardDrive />, view: () => <StorageTab /> },
   { id: "performance", label: "Performance", icon: <Gauge />, view: () => <PerformanceTab /> },

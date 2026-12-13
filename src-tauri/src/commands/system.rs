@@ -69,6 +69,18 @@ pub fn now_playing_preview(
     crate::nowplaying::preview_for(config)
 }
 
+/// Keeps the live input preview running while the Settings tab is open; the tab asks again
+/// every few seconds, and the preview stops on its own when it no longer does.
+#[tauri::command]
+pub fn input_overlay_watch(on: bool) {
+    crate::inputs::watch(on);
+}
+
+#[tauri::command]
+pub fn input_overlay_theme(colors: crate::inputs::ThemeColors) {
+    crate::inputs::set_theme(&colors);
+}
+
 #[tauri::command]
 pub fn startup_state() -> crate::startup::StartupState {
     crate::startup::state()

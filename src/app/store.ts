@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { applyTheme } from "@/lib/theme";
+import { applyTheme, inputThemeColors, whenThemeSettles } from "@/lib/theme";
 import { api, errorText } from "@/lib/api";
 import type { ExportJob, HotkeyProblem, Settings, Status } from "@/lib/types";
 
@@ -45,6 +45,9 @@ interface AppStore {
 
 let toastId = 1;
 let saveTimer: number | undefined;
+
+// The input overlay is drawn in the app's theme colours, so it gets them whenever they change.
+whenThemeSettles(() => void api.inputOverlayTheme(inputThemeColors()).catch(() => {}));
 
 export const useApp = create<AppStore>((set, get) => ({
   route: "home",

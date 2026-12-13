@@ -22,17 +22,17 @@ import { attempt, useApp } from "@/app/store";
 import { useRecordingClock } from "@/app/status";
 import { Button, IconButton } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/form";
+import { ReplayLength } from "@/features/settings/ReplayLength";
 import { EmptyState, Kbd, Meter, Skeleton } from "@/components/ui/misc";
 import { useEditor } from "@/features/editor/model/store";
 import { ClipCard, ClipCardSkeleton } from "@/features/library/ClipCard";
 import { ProjectCard, ProjectCardSkeleton } from "@/features/editor/ProjectCard";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { bitrate, bytes, duration, plural, resolutionLabel } from "@/lib/format";
+import { bitrate, bytes, duration, keyLabel, plural, resolutionLabel } from "@/lib/format";
 import { useClips, useLive, useProjects, useSize, useStorage } from "@/lib/hooks";
 import type { Clip, Settings, Status } from "@/lib/types";
 
-const REPLAY = [15, 30, 60, 90, 120];
 /** The narrowest clip card; the grid fits as many columns as this allows. */
 const CARD = 264;
 const GAP = 16;
@@ -134,7 +134,7 @@ export function HomePage() {
                     ) : (
                       <EmptyState icon={<Film />} title="Nothing saved today">
                         Press{" "}
-                        <Kbd className="mx-0.5 align-middle">{settings?.hotkeys.saveReplay ?? ""}</Kbd>{" "}
+                        <Kbd className="mx-0.5 align-middle">{keyLabel(settings?.hotkeys.saveReplay ?? "")}</Kbd>{" "}
                         right after a good moment.
                       </EmptyState>
                     )}
@@ -401,16 +401,16 @@ function Hero() {
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-line px-5 py-3">
         <div className="flex items-center gap-3">
           <span className="text-xs font-medium text-dim">Replay length</span>
-          <Segmented
-            label="Replay length"
+          <ReplayLength
             size="sm"
             value={replay}
+            bufferMb={settings.storage.bufferMaxMb}
+            kbps={status.session?.bitrateKbps}
             onChange={(v) =>
               patch((s) => {
                 s.recording.replaySeconds = v;
               })
             }
-            options={REPLAY.map((v) => ({ value: v, label: `${v} s` }))}
           />
         </div>
         <div className="flex items-center gap-3">
@@ -451,7 +451,7 @@ export function Key({ combo, solid = false }: { combo: string; solid?: boolean }
         solid ? "bg-black/22" : "bg-current/14",
       )}
     >
-      {combo}
+      {keyLabel(combo)}
     </kbd>
   );
 }
@@ -567,7 +567,7 @@ function FirstRun() {
   return (
     <EmptyState icon={<Film />} title="Your clips will appear here">
       Play something, and press{" "}
-      <Kbd className="mx-0.5 align-middle">{settings?.hotkeys.saveReplay ?? ""}</Kbd> right after a
+      <Kbd className="mx-0.5 align-middle">{keyLabel(settings?.hotkeys.saveReplay ?? "")}</Kbd> right after a
       good moment. The last {settings?.recording.replaySeconds} seconds are saved without
       interrupting your game.
     </EmptyState>

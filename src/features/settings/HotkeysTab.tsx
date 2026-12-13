@@ -30,6 +30,7 @@ const NAMED: Record<string, string> = {
   Delete: "Delete",
   Pause: "Pause",
   ScrollLock: "ScrollLock",
+  CapsLock: "CapsLock",
   PrintScreen: "PrintScreen",
   NumpadAdd: "NumAdd",
   NumpadSubtract: "NumSubtract",
@@ -48,6 +49,9 @@ const NAMED: Record<string, string> = {
   BracketRight: "]",
   Quote: "'",
 };
+
+/** How a key is written on screen, where its stored name is not friendly enough. */
+const SHOWN: Record<string, string> = { CapsLock: "Caps Lock" };
 
 function keyName({ code, keyCode }: KeyboardEvent): string | null {
   if ((keyCode >= 65 && keyCode <= 90) || (keyCode >= 48 && keyCode <= 57)) {
@@ -175,7 +179,7 @@ function Recorder({
         Boolean,
       ) as string[];
     const accept = (m: string[], key: string) => {
-      const safeAlone = /^F\d+$/.test(key) || key.startsWith("Num") || ["Insert", "Pause", "ScrollLock", "PrintScreen", "Home", "End", "PageUp", "PageDown"].includes(key);
+      const safeAlone = /^F\d+$/.test(key) || key.startsWith("Num") || ["Insert", "Pause", "ScrollLock", "CapsLock", "PrintScreen", "Home", "End", "PageUp", "PageDown"].includes(key);
       const strong = m.some((x) => x !== "Shift");
       if (!strong && !safeAlone) {
         setHeld(`Add Ctrl or Alt`);
@@ -237,9 +241,9 @@ function Recorder({
       )}
     >
       {listening ? (
-        held || "Press keys…"
+        (held && (SHOWN[held] ?? held)) || "Press keys…"
       ) : value ? (
-        value.split("+").map((k) => <Kbd key={k}>{k}</Kbd>)
+        value.split("+").map((k) => <Kbd key={k}>{SHOWN[k] ?? k}</Kbd>)
       ) : (
         <span className="text-faint">Not set</span>
       )}

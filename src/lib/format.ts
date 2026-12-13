@@ -87,3 +87,11 @@ export function clamp(v: number, min: number, max: number) {
 export function versionLabel(version: string | null | undefined) {
   return version ? `BETA ${version}` : "";
 }
+
+/** A hotkey as people read it: "Alt+F8", "Caps Lock" (stored as "CapsLock"). */
+export function keyLabel(combo: string): string {
+  return combo
+    .split("+")
+    .map((k) => (k === "CapsLock" ? "Caps Lock" : k))
+    .join("+");
+}

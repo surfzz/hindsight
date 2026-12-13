@@ -14,7 +14,115 @@ pub struct Settings {
     pub storage: Storage,
     #[serde(default)]
     pub now_playing: NowPlaying,
+    #[serde(default)]
+    pub input_overlay: InputOverlay,
     pub onboarded: bool,
+}
+
+/// The input overlay: the keys and mouse the user chose, drawn into clips and recordings.
+/// Only these keys are ever read, and nothing pressed is stored anywhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InputOverlay {
+    pub enabled: bool,
+    /// "full", "wasd", "fps", "obby" or "custom" once the user changes the keys.
+    pub preset: String,
+    pub keys: Vec<InputKey>,
+    /// Left, right and middle buttons and the wheel.
+    pub mouse: bool,
+    /// A wide pad beside the mouse buttons that shows mouse movement.
+    pub movement: bool,
+    /// A short fading trail in the pad as the mouse moves.
+    pub trail: bool,
+    /// How far the mouse has moved this session, in the pad's corner.
+    pub distance: bool,
+    /// The mouse's DPI, so the distance can be worked out from its counts.
+    pub dpi: u32,
+    /// Clicks per second for the left and right button, in their pills.
+    pub cps: bool,
+    /// The colour keys and buttons light up in, as "#rrggbb", or empty for the theme's accent.
+    pub key_color: String,
+    /// The trail's colour, as "#rrggbb", or empty for the theme's text colour.
+    pub trail_color: String,
+    /// "bottom-left", "bottom-right", "top-left", "top-right" or "custom" with `x` and `y`.
+    pub position: String,
+    pub x: f32,
+    pub y: f32,
+    /// Percent of the normal size, 50 to 200.
+    pub size: u32,
+    /// Percent, 20 to 100.
+    pub opacity: u32,
+}
+
+/// One key on the overlay, placed on a grid of key widths. `code` follows the browser's
+/// `KeyboardEvent.code`, like "KeyW", "Space" or "ShiftLeft".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InputKey {
+    pub code: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+}
+
+impl Default for InputKey {
+    fn default() -> Self {
+        Self { code: String::new(), x: 0.0, y: 0.0, w: 1.0 }
+    }
+}
+
+impl InputKey {
+    pub fn new(code: &str, x: f32, y: f32, w: f32) -> Self {
+        Self { code: code.into(), x, y, w }
+    }
+
+    /// The left hand of a keyboard, staggered like the real thing: 1 to 4, Tab to R, Shift to F,
+    /// then Ctrl, Alt and Space.
+    pub fn full() -> Vec<Self> {
+        let k = Self::new;
+        vec![
+            k("Digit1", 1.0, 0.0, 1.0),
+            k("Digit2", 2.0, 0.0, 1.0),
+            k("Digit3", 3.0, 0.0, 1.0),
+            k("Digit4", 4.0, 0.0, 1.0),
+            k("Tab", 0.0, 1.0, 1.5),
+            k("KeyQ", 1.5, 1.0, 1.0),
+            k("KeyW", 2.5, 1.0, 1.0),
+            k("KeyE", 3.5, 1.0, 1.0),
+            k("KeyR", 4.5, 1.0, 1.0),
+            k("ShiftLeft", 0.0, 2.0, 1.75),
+            k("KeyA", 1.75, 2.0, 1.0),
+            k("KeyS", 2.75, 2.0, 1.0),
+            k("KeyD", 3.75, 2.0, 1.0),
+            k("KeyF", 4.75, 2.0, 1.0),
+            k("ControlLeft", 0.0, 3.0, 1.25),
+            k("AltLeft", 1.25, 3.0, 1.25),
+            k("Space", 2.5, 3.0, 3.25),
+        ]
+    }
+}
+
+impl Default for InputOverlay {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "full".into(),
+            keys: InputKey::full(),
+            mouse: true,
+            movement: true,
+            trail: true,
+            distance: true,
+            dpi: 800,
+            cps: true,
+            key_color: String::new(),
+            trail_color: String::new(),
+            position: "bottom-left".into(),
+            x: 0.03,
+            y: 0.9,
+            size: 100,
+            opacity: 90,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,12 +185,23 @@ impl Default for Settings {
             hotkeys: Hotkeys::default(),
             storage: Storage::default(),
             now_playing: NowPlaying::default(),
+            input_overlay: InputOverlay::default(),
             onboarded: false,
         }
     }
 }
 
 impl Settings {
+    /// Shortest and longest replay a user can pick, in whole seconds.
+    pub const REPLAY_SECONDS: std::ops::RangeInclusive<u32> = 5..=600;
+
+    /// Keeps values that come from the window or an old file inside safe limits.
+    pub fn sanitized(mut self) -> Self {
+        let r = Self::REPLAY_SECONDS;
+        self.recording.replay_seconds = self.recording.replay_seconds.clamp(*r.start(), *r.end());
+        self
+    }
+
     pub fn upgraded(mut self) -> Self {
         if self.version < 1 {
             if self.storage.buffer_storage == "memory" {
@@ -93,7 +212,7 @@ impl Settings {
             self.audio.tracks = "mix".into();
         }
         self.version = VERSION;
-        self
+        self.sanitized()
     }
 }
 
@@ -424,6 +543,20 @@ mod tests {
     }
 
     #[test]
+    fn custom_replay_lengths_are_kept_and_kept_in_range() {
+        let load = |n: i64| -> u32 {
+            let s: Settings =
+                serde_json::from_str(&format!(r#"{{"recording":{{"replaySeconds":{n}}}}}"#)).unwrap();
+            s.upgraded().recording.replay_seconds
+        };
+        assert_eq!(load(20), 20);
+        assert_eq!(load(45), 45);
+        assert_eq!(load(0), 5);
+        assert_eq!(load(9999), 600);
+        assert_eq!(Settings::default().sanitized().recording.replay_seconds, 60);
+    }
+
+    #[test]
     fn the_overlay_picture_starts_off_and_keeps_its_choices() {
         let s: Settings = serde_json::from_str(r#"{"recording":{"fps":60}}"#).unwrap();
         assert_eq!(s.recording.picture, Picture::default());
@@ -435,6 +568,39 @@ mod tests {
         let p = &s.recording.picture;
         assert!(p.wanted());
         assert_eq!((p.position.as_str(), p.size, p.opacity, p.margin), ("top-left", 20.0, 1.0, 2.0));
+    }
+
+    #[test]
+    fn the_input_overlay_starts_off_and_keeps_its_keys() {
+        let s: Settings = serde_json::from_str(r#"{"recording":{"fps":60}}"#).unwrap();
+        assert_eq!(s.input_overlay, InputOverlay::default());
+        assert!(!s.input_overlay.enabled);
+        let s: Settings = serde_json::from_str(
+            r#"{"inputOverlay":{"enabled":true,"keys":[{"code":"CapsLock","x":0,"y":0}],"size":150}}"#,
+        )
+        .unwrap();
+        let o = &s.input_overlay;
+        assert!(o.enabled);
+        assert_eq!(o.keys, vec![InputKey::new("CapsLock", 0.0, 0.0, 1.0)]);
+        assert_eq!((o.size, o.opacity, o.position.as_str()), (150, 90, "bottom-left"));
+        assert!(o.movement && o.trail && o.distance);
+        assert_eq!(o.dpi, 800);
+        // Settings saved before the trail and distance existed keep their keys and gain both.
+        let s: Settings = serde_json::from_str(
+            r#"{"inputOverlay":{"preset":"wasd","keys":[{"code":"KeyW","x":1,"y":0,"w":1}],"mouse":true,"movement":false}}"#,
+        )
+        .unwrap();
+        let o = &s.input_overlay;
+        assert_eq!((o.preset.as_str(), o.keys.len(), o.movement, o.trail, o.distance), ("wasd", 1, false, true, true));
+        assert_eq!(InputOverlay::default().keys.len(), 17);
+        // Settings saved before 1.2.35 gain the clicks per second and keep the theme's colours.
+        assert!(o.cps && o.key_color.is_empty() && o.trail_color.is_empty());
+        // Chosen colours are kept through a save and a restart.
+        let mut s = s;
+        (s.input_overlay.key_color, s.input_overlay.trail_color, s.input_overlay.cps) = ("#ff5fb0".into(), "#2ec5ff".into(), false);
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let o = &again.input_overlay;
+        assert_eq!((o.key_color.as_str(), o.trail_color.as_str(), o.cps), ("#ff5fb0", "#2ec5ff", false));
     }
 
     #[test]
