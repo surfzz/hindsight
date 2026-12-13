@@ -122,9 +122,13 @@ impl WgcSource {
             captured: 0,
             held: None,
             hwnd,
-            size: crop.map_or(full, |c| {
-                ((c.right - c.left) as u32, (c.bottom - c.top) as u32)
-            }),
+            size: match (hwnd, crop) {
+                (Some(h), Some(c)) => crate::convert::window_base_size(
+                    ((c.right - c.left) as u32, (c.bottom - c.top) as u32),
+                    targets::window_monitor_size(h),
+                ),
+                _ => full,
+            },
             crop,
             crop_checked: 0,
             last_content: (0, 0),
@@ -186,7 +190,7 @@ impl FrameSource for WgcSource {
         let now = crate::clock::now();
         let resized = self.last_content != (content.Width, content.Height);
         if let Some(hwnd) = self.hwnd {
-            if resized || now - self.crop_checked > crate::clock::TICKS_PER_SEC {
+            if resized || now - self.crop_checked > crate::clock::TICKS_PER_SEC / 4 {
                 self.crop = targets::client_crop(hwnd);
                 self.crop_checked = now;
             }

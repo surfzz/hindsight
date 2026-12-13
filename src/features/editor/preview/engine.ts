@@ -1,12 +1,24 @@
 import { blurFrames, colorFilter } from "../model/types";
 import { media as mediaUrl } from "@/lib/api";
 import { clamp } from "@/lib/format";
-import { activeIndex, aspectRatio, covers, fadeLevel, layout, placement, type Placed } from "../model/layout";
+import {
+  activeIndex,
+  aspectRatio,
+  clipGap,
+  covers,
+  fadeLevel,
+  layout,
+  nextIndex,
+  placement,
+  type Placed,
+} from "../model/layout";
 import { usePlayback, type MediaEntry } from "../model/store";
 import type { Doc, MusicClip, TimelineClip } from "../model/types";
 
 const POOL = 4;
 const PRELOAD = 4;
+/** How far past a clip's end the clock steps when its video has ended. */
+const PAST = 0.002;
 
 interface SideTrack {
   el: HTMLAudioElement;
@@ -436,12 +448,13 @@ export class PreviewEngine {
       const v = player.video;
       if (player.ready && !v.paused) {
         const at = item.start + (v.currentTime - item.clip.in) / item.clip.speed;
-        t = v.ended ? item.end : Math.max(t - 0.25, Math.min(at, item.end + 0.05));
+        // Step just past the end so the clock moves on into a gap or past the last clip.
+        t = v.ended ? item.end + PAST : Math.max(t - 0.25, Math.min(at, item.end + 0.05));
         this.stalledAt = 0;
         if (state.buffering) usePlayback.setState({ buffering: false });
       } else {
         this.stalledAt ||= now;
-        if (v.ended) t = item.end;
+        if (v.ended) t = item.end + PAST;
         if (now - this.stalledAt > 250 && !state.buffering) usePlayback.setState({ buffering: true });
       }
     } else {
@@ -499,6 +512,7 @@ export class PreviewEngine {
 
   private continues(a: TimelineClip, b: TimelineClip) {
     return (
+      clipGap(b) === 0 &&
       a.path === b.path &&
       a.speed === b.speed &&
       b.transition.type === "none" &&
@@ -548,6 +562,17 @@ export class PreviewEngine {
             visible.delete(n);
             n.hide();
           }
+        }
+      }
+    } else {
+      // In a gap or after the last clip the frame stays black. The next clip
+      // gets ready in the background so it starts on time.
+      const n = l.items[nextIndex(l, t)];
+      if (n && n.start - t < PRELOAD) {
+        const p = this.acquire(n, undefined, false);
+        if (p) {
+          p.pause();
+          if (!p.video.seeking && Math.abs(p.video.currentTime - n.clip.in) > 0.01) p.seek(n.clip.in);
         }
       }
     }

@@ -16,20 +16,31 @@ import { bitrate, bytes, duration } from "@/lib/format";
 import { useDebounced } from "@/lib/hooks";
 import type { ExportFormat, ExportSettings } from "@/lib/types";
 
-const KEY = "export-settings";
+const KEY = "export-settings-v2";
+const OLD_KEY = "export-settings";
 
+/** Resolution and frame rate 0 mean "the same as the clips". */
 const defaults: ExportSettings = {
-  resolution: 1080,
-  fps: 60,
+  resolution: 0,
+  fps: 0,
   format: "h264",
   quality: "high",
-  bitrateKbps: 20000,
+  bitrateKbps: 40000,
   hardware: true,
 };
 
 function remembered(): ExportSettings {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    const saved = localStorage.getItem(KEY);
+    if (saved) return { ...defaults, ...JSON.parse(saved) };
+    // Older versions saved 1080p 60 FPS as the default, which shrank 1440p
+    // recordings. Only the format and encoder choice carry over.
+    const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "{}") as Partial<ExportSettings>;
+    return {
+      ...defaults,
+      ...(old.format ? { format: old.format } : {}),
+      ...(typeof old.hardware === "boolean" ? { hardware: old.hardware } : {}),
+    };
   } catch {
     return defaults;
   }
@@ -58,7 +69,10 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
     gcTime: 0,
   });
   const set = (patch: Partial<ExportSettings>) => setS((x) => ({ ...x, ...patch }));
-  const [w, h] = frameSize(doc.aspect, s.resolution);
+  const [w, h] = frameSize(doc.aspect, s.resolution, doc);
+  const [ow, oh] = frameSize(doc.aspect, 0, doc);
+  const size = (r: number) => frameSize(doc.aspect, r, doc).join("×");
+  const sourceFps = Math.max(0, ...doc.clips.map((c) => c.fps || 0));
   const length = projectDuration(doc);
   const target = folder ?? info?.exportsDir ?? "";
 
@@ -151,13 +165,21 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               value={s.resolution}
               onChange={(resolution) => set({ resolution })}
               options={[
-                { value: 720, label: "720p" },
-                { value: 1080, label: "1080p" },
-                { value: 1440, label: "1440p" },
-                { value: 2160, label: "4K" },
+                { value: 0, label: "Original", title: `${ow}×${oh}, the size of your clips` },
+                { value: 720, label: "720p", title: size(720) },
+                { value: 1080, label: "1080p", title: size(1080) },
+                { value: 1440, label: "1440p", title: size(1440) },
+                { value: 2160, label: "4K", title: size(2160) },
               ]}
             />
           </Row>
+          <p className="-mt-2 pl-[96px] text-xs text-faint">
+            {s.resolution === 0
+              ? `${w}×${h}, the same as your clips`
+              : s.resolution < oh - 8
+                ? `${w}×${h}, smaller than your clips (${ow}×${oh})`
+                : `${w}×${h}`}
+          </p>
           <Row label={doc.motionBlur.enabled ? `Frame rate · motion blur sets ${doc.motionBlur.fps}` : "Frame rate"}>
             <Segmented
               label="Frame rate"
@@ -166,9 +188,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               value={doc.motionBlur.enabled ? doc.motionBlur.fps : s.fps}
               onChange={(fps) => set({ fps })}
               options={[
+                {
+                  value: 0,
+                  label: "Original",
+                  title: sourceFps ? `About ${Math.round(sourceFps)} FPS, like your clips` : "Like your clips",
+                },
                 { value: 30, label: "30 FPS" },
                 { value: 60, label: "60 FPS" },
-                { value: 0, label: "Match source" },
               ]}
             />
           </Row>
@@ -239,19 +265,18 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
           <p className="text-xs text-faint">
             Exports run in the background, one at a time, and pause while you play a captured game.
           </p>
-          <UpscaleNote resolution={s.resolution} />
+          <UpscaleNote output={h} original={oh} chosen={s.resolution} />
         </div>
       </div>
     </Dialog>
   );
 }
 
-function UpscaleNote({ resolution }: { resolution: number }) {
-  const largest = useEditor((s) => Math.max(0, ...s.doc.clips.map((c) => Math.min(c.width, c.height))));
-  if (!largest || resolution <= largest + 8) return null;
+function UpscaleNote({ output, original, chosen }: { output: number; original: number; chosen: number }) {
+  if (chosen === 0 || output <= original + 8) return null;
   return (
     <p className="text-xs text-warn">
-      Your clips are {largest}p. Exporting larger makes a bigger file without more detail.
+      Your clips are {original}p. Exporting larger makes a bigger file without more detail.
     </p>
   );
 }

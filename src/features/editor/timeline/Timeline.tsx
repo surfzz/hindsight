@@ -29,10 +29,10 @@ import { cn } from "@/lib/cn";
 import { clamp } from "@/lib/format";
 import { isTyping, useLatest, useSize } from "@/lib/hooks";
 import { pickMusic } from "../model/add";
-import { layout } from "../model/layout";
+import { arrange, clipGap, layout, placeClips, type Placed } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import type { PreviewEngine } from "../preview/engine";
-import { ClipBlock, MusicBlock, TextBlock, type Snap } from "./blocks";
+import { ClipBlock, GapMark, MusicBlock, TextBlock, track, type Snap } from "./blocks";
 import { LANE } from "./constants";
 
 /** The track names on the left. */
@@ -57,21 +57,26 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
   const zoom = useEditor((s) => s.zoom);
   const setZoom = useEditor((s) => s.setZoom);
   const selection = useEditor((s) => s.selection);
+  const picked = useEditor((s) => s.picked);
   const select = useEditor((s) => s.select);
   const drag = useEditor((s) => s.drag);
   const [outer, size] = useSize<HTMLDivElement>();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(0);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [drop, setDrop] = useState<{ index: number; gap: number } | null>(null);
   const [hold, setHold] = useState<{ index: number; px: number } | null>(null);
+  // Clips being dragged and how far, in seconds. The lane shows where they would land.
+  const [moving, setMoving] = useState<{ ids: string[]; delta: number } | null>(null);
   const l = layout(doc);
-  const view = Math.max(0, size.width - HEAD);
-  const end = Math.max(
-    l.duration,
-    ...doc.texts.map((t) => t.start + t.duration),
-    ...doc.music.map((m) => m.start + m.duration),
+  const shown = useMemo(
+    () => (moving ? placeClips(arrange(doc.clips, new Set(moving.ids), moving.delta)).items : l.items),
+    [moving, doc.clips, l.items],
   );
+  const lifted = useMemo(() => new Set(moving?.ids ?? []), [moving]);
+  const chosen = useMemo(() => new Set(picked), [picked]);
+  const view = Math.max(0, size.width - HEAD);
+  const end = Math.max(l.duration, shown.length ? shown[shown.length - 1].end : 0);
   const width = Math.max(view, end * zoom + view * 0.4);
   const textRows = useMemo(() => rows(doc.texts), [doc.texts]);
   const musicRows = useMemo(() => rows(doc.music), [doc.music]);
@@ -183,20 +188,20 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
     el.addEventListener("pointerup", up);
   };
 
-  const snapper = useCallback((ignore: string, beforeIndex = Infinity): Snap => {
+  const snapper = useCallback((ignore: string | Set<string>, beforeIndex = Infinity, reach = 7): Snap => {
     const { doc: d } = useEditor.getState();
     const all = layout(d);
+    const skip = typeof ignore === "string" ? new Set([ignore]) : ignore;
     const points = [0, usePlayback.getState().time];
-    if (beforeIndex === Infinity) points.push(all.duration);
     for (const i of all.items) {
-      if (i.clip.id !== ignore && i.index < beforeIndex) points.push(i.start, i.end);
+      if (!skip.has(i.clip.id) && i.index < beforeIndex) points.push(i.start, i.end);
     }
     for (const x of [...d.texts, ...d.music]) {
-      if (x.id !== ignore) points.push(x.start, x.start + x.duration);
+      if (!skip.has(x.id)) points.push(x.start, x.start + x.duration);
     }
     return (t) => {
       let best = t;
-      let distance = 7 / useEditor.getState().zoom;
+      let distance = reach / useEditor.getState().zoom;
       for (const p of points) {
         if (Math.abs(p - t) < distance) {
           distance = Math.abs(p - t);
@@ -207,20 +212,24 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
     };
   }, []);
 
-  const indexAt = useCallback(
+  /** Where a clip from the library would go: between clips, or at a free spot after the last one. */
+  const dropTarget = useCallback(
     (clientX: number) => {
       const t = timeAt(clientX);
-      const items = layout(useEditor.getState().doc).items;
-      const i = items.findIndex((x) => t < x.start + x.duration / 2);
-      return i < 0 ? items.length : i;
+      const all = layout(useEditor.getState().doc);
+      const i = all.items.findIndex((x) => t < x.start + x.duration / 2);
+      if (i >= 0) return { index: i, gap: 0 };
+      const at = snapper(new Set<string>(), Infinity, 10)(t);
+      const gap = at - all.videoEnd;
+      return { index: all.items.length, gap: gap * useEditor.getState().zoom > 12 ? gap : 0 };
     },
-    [timeAt],
+    [timeAt, snapper],
   );
 
-  const dropAt = useLatest(dropIndex);
+  const dropAt = useLatest(drop);
   useEffect(() => {
     if (!drag) {
-      setDropIndex(null);
+      setDrop(null);
       return;
     }
     const over = (x: number, y: number) => {
@@ -229,15 +238,15 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
     };
     const move = (e: globalThis.PointerEvent) => {
       const inside = over(e.clientX, e.clientY);
-      setDropIndex(inside ? indexAt(e.clientX) : null);
+      setDrop(inside ? dropTarget(e.clientX) : null);
       useEditor.getState().setDrag({ ...drag, x: e.clientX, y: e.clientY });
     };
     const up = () => {
-      const index = dropAt.current;
+      const target = dropAt.current;
       useEditor.getState().setDrag(null);
-      if (index !== null) {
+      if (target !== null) {
         void attempt("Could not add the clip", () =>
-          useEditor.getState().addFromLibrary(drag.clips, index),
+          useEditor.getState().addFromLibrary(drag.clips, target.index, target.gap),
         );
       }
     };
@@ -247,12 +256,61 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
     };
-  }, [drag, indexAt, dropAt]);
+  }, [drag, dropTarget, dropAt]);
 
   const dropX =
-    dropIndex === null
+    drop === null
       ? null
-      : (dropIndex < l.items.length ? l.items[dropIndex].start : l.duration) * zoom;
+      : (drop.index < l.items.length ? l.items[drop.index].start : l.videoEnd + drop.gap) * zoom;
+
+  /**
+   * Press on a clip: a plain click picks it, Ctrl adds or removes it, Shift
+   * picks every clip from the last one. Dragging moves all picked clips and
+   * snaps their start or end to nearby edges and the playhead.
+   */
+  const grab = useCallback(
+    (e: PointerEvent<HTMLElement>, item: Placed) => {
+      const s = useEditor.getState();
+      const id = item.clip.id;
+      if (e.ctrlKey || e.metaKey) {
+        s.select({ kind: "clip", id }, "toggle");
+        return;
+      }
+      if (e.shiftKey) {
+        s.select({ kind: "clip", id }, "range");
+        return;
+      }
+      const group = s.picked.includes(id) && s.picked.length > 1 ? s.picked : [id];
+      // Pressing a clip that is already picked keeps the group, so it can be dragged together.
+      if (group.length === 1) s.select({ kind: "clip", id });
+      else useEditor.setState({ selection: { kind: "clip", id } });
+      const ids = new Set(group);
+      const items = layout(s.doc).items.filter((i) => ids.has(i.clip.id));
+      const from = Math.min(...items.map((i) => i.start));
+      const to = Math.max(...items.map((i) => i.end));
+      const snap = snapper(ids, Infinity, 9);
+      let delta = 0;
+      track(
+        e,
+        (dx) => {
+          const raw = Math.max(0, from + dx / s.zoom);
+          const a = snap(raw);
+          const b = snap(raw + (to - from)) - (to - from);
+          const startSnaps = a !== raw;
+          const endSnaps = b !== raw;
+          const useEnd = endSnaps && (!startSnaps || Math.abs(b - raw) < Math.abs(a - raw));
+          delta = Math.max(0, useEnd ? b : a) - from;
+          setMoving({ ids: group, delta });
+        },
+        (moved) => {
+          setMoving(null);
+          if (moved && Math.abs(delta) > 1e-4) useEditor.getState().placeClips(group, delta);
+          else if (!moved && group.length > 1) useEditor.getState().select({ kind: "clip", id });
+        },
+      );
+    },
+    [snapper],
+  );
 
   return (
     <section className="flex h-full min-h-0 flex-col panel-fill" aria-label="Timeline">
@@ -315,16 +373,32 @@ export function Timeline({ engineRef }: { engineRef: RefObject<PreviewEngine | n
                   ))}
                 </div>
                 <div className="relative rounded-md bg-field" style={{ height: LANE.video }}>
-                  {l.items.map((it) => (
+                  {!moving &&
+                    l.items.map((it) => {
+                      if (clipGap(it.clip) === 0) return null;
+                      const before = it.index > 0 ? l.items[it.index - 1].end : 0;
+                      const push = (i: number) => (hold && i >= hold.index ? hold.px : 0);
+                      return (
+                        <GapMark
+                          key={`gap-${it.clip.id}`}
+                          id={it.clip.id}
+                          from={before * zoom + push(it.index - 1)}
+                          to={it.start * zoom + push(it.index)}
+                          seconds={it.start - before}
+                        />
+                      );
+                    })}
+                  {shown.map((it) => (
                     <ClipBlock
                       key={it.clip.id}
                       item={it}
                       zoom={zoom}
-                      selected={selection?.kind === "clip" && selection.id === it.clip.id}
+                      selected={chosen.has(it.clip.id)}
+                      lifted={lifted.has(it.clip.id)}
+                      dragging={moving !== null}
                       engineRef={engineRef}
                       snapper={snapper}
-                      indexAt={indexAt}
-                      onDropIndex={setDropIndex}
+                      onGrab={grab}
                       shift={hold && it.index >= hold.index ? hold.px : 0}
                       settled={hold === null}
                       onHold={setHold}

@@ -112,6 +112,57 @@ pub fn best_webm(tools: &Tools) -> Encoder {
 }
 
 impl Encoder {
+    /// Settings for a finished export: slower presets that keep more detail
+    /// than the quick ones used for trims and previews.
+    pub fn export_arguments(&self, kbps: u32) -> Vec<String> {
+        let b = format!("{kbps}k");
+        let max = format!("{}k", kbps + kbps / 2);
+        let buf = format!("{}k", kbps * 2);
+        let mut a = args(["-c:v", self.name, "-b:v", &b, "-maxrate", &max, "-bufsize", &buf]);
+        match self.name {
+            "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => a.extend(args([
+                "-preset",
+                "p6",
+                "-tune",
+                "hq",
+                "-rc",
+                "vbr",
+                "-multipass",
+                "qres",
+                "-spatial-aq",
+                "1",
+                "-temporal-aq",
+                "1",
+                "-rc-lookahead",
+                "20",
+            ])),
+            "h264_amf" | "hevc_amf" | "av1_amf" => {
+                a.extend(args(["-quality", "quality", "-rc", "vbr_peak"]))
+            }
+            "h264_qsv" | "hevc_qsv" | "av1_qsv" => a.extend(args(["-preset", "slower"])),
+            "libx264" => a.extend(args(["-preset", "medium"])),
+            "libx265" => a.extend(args(["-preset", "medium", "-x265-params", "log-level=error"])),
+            "libvpx-vp9" => a.extend(args([
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "3",
+                "-row-mt",
+                "1",
+                "-tile-columns",
+                "3",
+            ])),
+            _ => {}
+        }
+        if self.codec == Codec::H264 {
+            a.extend(args(["-profile:v", "high"]));
+        }
+        if self.codec == Codec::Hevc {
+            a.extend(args(["-tag:v", "hvc1"]));
+        }
+        a
+    }
+
     pub fn arguments(&self, kbps: u32) -> Vec<String> {
         let b = format!("{kbps}k");
         let max = format!("{}k", kbps + kbps / 2);

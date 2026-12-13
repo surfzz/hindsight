@@ -181,6 +181,7 @@ function Workspace() {
             z: e.shiftKey ? s.redo : s.undo,
             y: s.redo,
             d: s.duplicateSelection,
+            a: s.selectAllClips,
             s: () => void s.flush(),
             e: () => setExporting(true),
           }

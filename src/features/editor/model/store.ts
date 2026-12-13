@@ -3,7 +3,7 @@ import { useApp } from "@/app/store";
 import { api, errorText } from "@/lib/api";
 import { clamp } from "@/lib/format";
 import type { Clip, PreparedMedia } from "@/lib/types";
-import { layout, projectDuration } from "./layout";
+import { arrange, layout, projectDuration } from "./layout";
 import {
   emptyDoc,
   FULL_CROP,
@@ -17,6 +17,14 @@ import {
 
 export type Selection = { kind: "clip" | "text" | "music"; id: string } | null;
 
+/** How a click changes the selection: one item, add or remove one (Ctrl), or a run of clips (Shift). */
+export type SelectMode = "only" | "toggle" | "range";
+
+/** The selection plus the clips picked with it, always kept together. */
+function only(selection: Selection) {
+  return { selection, picked: selection?.kind === "clip" ? [selection.id] : [] };
+}
+
 export type MediaEntry =
   | { state: "loading" }
   | { state: "ready"; media: PreparedMedia }
@@ -28,6 +36,8 @@ interface EditorStore {
   past: Doc[];
   future: Doc[];
   selection: Selection;
+  /** Every selected clip, in timeline order. The inspector shows `selection`. */
+  picked: string[];
   media: Record<string, MediaEntry>;
   zoom: number;
   saved: boolean;
@@ -42,14 +52,18 @@ interface EditorStore {
   edit: (recipe: (d: Doc) => Doc, merge?: string) => void;
   undo: () => void;
   redo: () => void;
-  select: (s: Selection) => void;
+  select: (s: Selection, mode?: SelectMode) => void;
+  selectAllClips: () => void;
   setZoom: (z: number) => void;
   setDrag: (d: EditorStore["drag"]) => void;
   prepare: (path: string) => Promise<PreparedMedia | null>;
 
-  addFromLibrary: (clips: Clip[], index?: number) => Promise<true>;
+  addFromLibrary: (clips: Clip[], index?: number, gap?: number) => Promise<true>;
   updateClip: (id: string, patch: Partial<TimelineClip>, merge?: string) => void;
   moveClip: (id: string, to: number) => void;
+  /** Moves clips by `delta` seconds; the rest stay where they are unless they are in the way. */
+  placeClips: (ids: string[], delta: number) => void;
+  closeGap: (id: string) => void;
   splitAt: (t: number) => void;
   duplicateSelection: () => void;
   removeSelection: () => void;
@@ -82,6 +96,7 @@ export const useEditor = create<EditorStore>((set, get) => {
     past: [],
     future: [],
     selection: null,
+    picked: [],
     media: {},
     zoom: 60,
     saved: true,
@@ -97,7 +112,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         doc,
         past: [],
         future: [],
-        selection: null,
+        ...only(null),
         saved: true,
       });
       loadMedia(doc);
@@ -115,14 +130,14 @@ export const useEditor = create<EditorStore>((set, get) => {
         doc,
         past: [],
         future: [],
-        selection: null,
+        ...only(null),
         saved: true,
       });
     },
 
     closeProject: async () => {
       await get().flush();
-      set({ project: null, doc: emptyDoc(), past: [], future: [], selection: null });
+      set({ project: null, doc: emptyDoc(), past: [], future: [], ...only(null) });
     },
 
     renameProject: async (name) => {
@@ -189,7 +204,43 @@ export const useEditor = create<EditorStore>((set, get) => {
       scheduleSave();
     },
 
-    select: (selection) => set({ selection }),
+    select: (selection, mode = "only") => {
+      if (!selection || selection.kind !== "clip" || mode === "only") {
+        set(only(selection));
+        return;
+      }
+      const { doc, picked, selection: current } = get();
+      const order = doc.clips.map((c) => c.id);
+      const sorted = (ids: Set<string>) => order.filter((id) => ids.has(id));
+      if (mode === "toggle") {
+        const next = new Set(picked);
+        if (next.has(selection.id)) {
+          next.delete(selection.id);
+          const list = sorted(next);
+          const keep = current?.kind === "clip" && next.has(current.id) ? current.id : list[list.length - 1];
+          set({ picked: list, selection: keep ? { kind: "clip", id: keep } : null });
+        } else {
+          next.add(selection.id);
+          set({ picked: sorted(next), selection });
+        }
+        return;
+      }
+      const anchor = current?.kind === "clip" ? order.indexOf(current.id) : -1;
+      const at = order.indexOf(selection.id);
+      if (anchor < 0 || at < 0) {
+        set(only(selection));
+        return;
+      }
+      const [a, b] = anchor < at ? [anchor, at] : [at, anchor];
+      // Keep the anchor as the shown clip so a second Shift+click measures from it.
+      set({ picked: order.slice(a, b + 1), selection: current });
+    },
+
+    selectAllClips: () => {
+      const { doc } = get();
+      const last = doc.clips[doc.clips.length - 1];
+      set({ picked: doc.clips.map((c) => c.id), selection: last ? { kind: "clip", id: last.id } : null });
+    },
     setZoom: (z) => set({ zoom: clamp(z, 2, 600) }),
     setDrag: (drag) => set({ drag }),
 
@@ -208,7 +259,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       }
     },
 
-    addFromLibrary: async (clips, index) => {
+    addFromLibrary: async (clips, index, gap = 0) => {
       if (!get().project) await get().newProject(clips.length === 1 ? clips[0].name : undefined);
       const added: TimelineClip[] = clips
         .filter((c) => c.durationMs > 100)
@@ -240,15 +291,18 @@ export const useEditor = create<EditorStore>((set, get) => {
             offsetY: 0,
             transition: { type: "none", duration: 0.5 },
             color: NO_COLOR,
+            gap: 0,
           };
         });
       if (added.length === 0) throw new Error("The clip is empty or still being recorded.");
+      // A drop past the end can leave room before the new clips.
+      if (gap > 0) added[0] = { ...added[0], gap };
       get().edit((d) => {
         const list = [...d.clips];
         list.splice(index ?? list.length, 0, ...added);
         return { ...d, clips: list };
       });
-      set({ selection: { kind: "clip", id: added[added.length - 1].id } });
+      set(only({ kind: "clip", id: added[added.length - 1].id }));
       for (const c of added) void get().prepare(c.path);
       return true;
     },
@@ -270,6 +324,15 @@ export const useEditor = create<EditorStore>((set, get) => {
         list.splice(at, 0, clip);
         return { ...d, clips: list };
       }),
+
+    placeClips: (ids, delta) =>
+      get().edit((d) => {
+        const clips = arrange(d.clips, new Set(ids), delta);
+        return clips === d.clips ? d : { ...d, clips };
+      }),
+
+    closeGap: (id) =>
+      get().edit((d) => ({ ...d, clips: d.clips.map((c) => (c.id === id ? { ...c, gap: 0 } : c)) })),
 
     splitAt: (t) => {
       const { doc, selection } = get();
@@ -313,25 +376,34 @@ export const useEditor = create<EditorStore>((set, get) => {
         in: cut,
         fadeIn: 0,
         transition: { type: "none", duration: 0.5 },
+        gap: 0,
       };
       get().edit((d) => ({
         ...d,
         clips: d.clips.flatMap((c) => (c.id === clip.id ? [left, right] : [c])),
       }));
-      set({ selection: { kind: "clip", id: right.id } });
+      set(only({ kind: "clip", id: right.id }));
     },
 
     duplicateSelection: () => {
-      const { selection, doc } = get();
+      const { selection, doc, picked } = get();
       if (!selection) return;
       const id = uid();
       if (selection.kind === "clip") {
-        get().edit((d) => ({
-          ...d,
-          clips: d.clips.flatMap((c) =>
-            c.id === selection.id ? [c, { ...c, id, transition: { type: "none", duration: 0.5 } }] : [c],
-          ),
+        // Copies of every picked clip go right after the last one, in the same order and spacing.
+        const chosen = new Set(picked.length ? picked : [selection.id]);
+        const originals = doc.clips.filter((c) => chosen.has(c.id));
+        if (originals.length === 0) return;
+        const copies = originals.map((c, i) => ({
+          ...c,
+          id: i === originals.length - 1 ? id : uid(),
+          gap: i === 0 ? 0 : c.gap,
+          transition: i === 0 ? { type: "none" as const, duration: 0.5 } : c.transition,
         }));
+        const last = originals[originals.length - 1].id;
+        get().edit((d) => ({ ...d, clips: d.clips.flatMap((c) => (c.id === last ? [c, ...copies] : [c])) }));
+        set({ picked: copies.map((c) => c.id), selection: { kind: "clip", id } });
+        return;
       } else if (selection.kind === "text") {
         const x = doc.texts.find((t) => t.id === selection.id);
         if (!x) return;
@@ -341,26 +413,30 @@ export const useEditor = create<EditorStore>((set, get) => {
         if (!x) return;
         get().edit((d) => ({ ...d, music: [...d.music, { ...x, id, start: x.start + x.duration }] }));
       }
-      set({ selection: { kind: selection.kind, id } });
+      set(only({ kind: selection.kind, id }));
     },
 
     removeSelection: () => {
-      const { selection, doc } = get();
+      const { selection, doc, picked } = get();
       if (!selection) return;
       const { id, kind } = selection;
       let next: Selection = null;
+      const gone = new Set(kind === "clip" ? (picked.length ? picked : [id]) : [id]);
       if (kind === "clip") {
-        const i = doc.clips.findIndex((c) => c.id === id);
-        const neighbour = doc.clips[i + 1] ?? doc.clips[i - 1];
+        const last = doc.clips.reduce((at, c, i) => (gone.has(c.id) ? i : at), -1);
+        const first = doc.clips.findIndex((c) => gone.has(c.id));
+        const neighbour =
+          doc.clips.slice(last + 1).find((c) => !gone.has(c.id)) ??
+          doc.clips.slice(0, Math.max(0, first)).reverse().find((c) => !gone.has(c.id));
         if (neighbour) next = { kind: "clip", id: neighbour.id };
       }
       get().edit((d) => ({
         ...d,
-        clips: kind === "clip" ? d.clips.filter((c) => c.id !== id) : d.clips,
+        clips: kind === "clip" ? d.clips.filter((c) => !gone.has(c.id)) : d.clips,
         texts: kind === "text" ? d.texts.filter((t) => t.id !== id) : d.texts,
         music: kind === "music" ? d.music.filter((m) => m.id !== id) : d.music,
       }));
-      set({ selection: next });
+      set(only(next));
     },
 
     addText: (t) => {
@@ -384,7 +460,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         fade: 0.2,
       };
       get().edit((d) => ({ ...d, texts: [...d.texts, text] }));
-      set({ selection: { kind: "text", id } });
+      set(only({ kind: "text", id }));
     },
 
     updateText: (id, patch, merge) =>
@@ -417,7 +493,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         fadeOut: 1.5,
       };
       get().edit((d) => ({ ...d, music: [...d.music, music] }));
-      set({ selection: { kind: "music", id } });
+      set(only({ kind: "music", id }));
     },
 
     updateMusic: (id, patch, merge) =>

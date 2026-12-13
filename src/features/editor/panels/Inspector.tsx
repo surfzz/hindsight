@@ -868,7 +868,7 @@ function MusicInspector({ music }: { music: MusicClip }) {
   const doc = useEditor((s) => s.doc);
   const up = (patch: Partial<MusicClip>, merge?: string) =>
     update(music.id, patch, merge ? `${merge}-${music.id}` : undefined);
-  const total = layout(doc).duration;
+  const total = layout(doc).videoEnd;
   return (
     <>
       <Header

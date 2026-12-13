@@ -1106,7 +1106,12 @@ impl Worker {
         let max_height = (r.resolution > 0).then_some(r.resolution);
         let (sw, sh) = match &d.target {
             CaptureTarget::Window { hwnd } => targets::window_info(*hwnd)
-                .map(|w| (w.width, w.height))
+                .map(|w| {
+                    hindsight_engine::convert::window_base_size(
+                        (w.width, w.height),
+                        targets::window_monitor_size(*hwnd),
+                    )
+                })
                 .unwrap_or((1920, 1080)),
             CaptureTarget::Monitor { device } => targets::find_monitor(device.as_deref())
                 .map(|m| (m.width, m.height))

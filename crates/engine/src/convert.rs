@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -146,7 +146,7 @@ impl Converter {
             OutputFrameRate: rate,
             OutputWidth: self.out_width,
             OutputHeight: self.out_height,
-            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+            Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
         };
         unsafe {
             let enumerator = self
@@ -317,6 +317,24 @@ pub fn fit_rect(sw: u32, sh: u32, ow: u32, oh: u32) -> RECT {
     }
 }
 
+/// Size to record a window at. A window that fills most of its screen
+/// (fullscreen, borderless or maximized) records at the screen size, so the
+/// clip has the same size as a desktop recording and does not change when
+/// the game switches between windowed and fullscreen. Smaller windows keep
+/// their own size.
+pub fn window_base_size(client: (u32, u32), monitor: Option<(u32, u32)>) -> (u32, u32) {
+    match monitor {
+        Some((mw, mh))
+            if mw >= 16
+                && mh >= 16
+                && (client.0 as f64 >= mw as f64 * 0.9 || client.1 as f64 >= mh as f64 * 0.9) =>
+        {
+            (mw, mh)
+        }
+        _ => client,
+    }
+}
+
 pub fn output_size(sw: u32, sh: u32, max_height: Option<u32>) -> (u32, u32) {
     let (sw, sh) = (sw.max(16), sh.max(16));
     let even = |v: f64| (((v / 2.0).round() * 2.0) as u32).max(16);
@@ -339,6 +357,19 @@ mod tests {
         assert_eq!(output_size(1280, 720, Some(1080)), (1280, 720));
         assert_eq!(output_size(1281, 721, None), (1282, 722));
         assert_eq!(output_size(3440, 1440, Some(1080)), (2580, 1080));
+    }
+
+    #[test]
+    fn big_windows_record_at_screen_size() {
+        let screen = Some((2560, 1440));
+        assert_eq!(window_base_size((2560, 1370), screen), (2560, 1440));
+        assert_eq!(window_base_size((2560, 1440), screen), (2560, 1440));
+        assert_eq!(window_base_size((2436, 1370), screen), (2560, 1440));
+        assert_eq!(window_base_size((1280, 720), screen), (1280, 720));
+        assert_eq!(window_base_size((1920, 1080), None), (1920, 1080));
+        // a maximized window is placed pixel for pixel, not stretched
+        let r = fit_rect(2560, 1370, 2560, 1440);
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 34, 2560, 1404));
     }
 
     #[test]

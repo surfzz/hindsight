@@ -83,6 +83,8 @@ export interface TimelineClip {
   offsetY: number;
   transition: { type: TransitionType; duration: number };
   color: ColorAdjust;
+  /** Empty time on the timeline before this clip, in seconds. */
+  gap: number;
 }
 
 export type FontChoice = "sans" | "heavy" | "serif" | "mono" | "hand";
@@ -194,6 +196,7 @@ export function normalize(raw: unknown): Doc {
       offsetY: c.offsetY ?? 0,
       transition: c.transition ?? { type: "none", duration: 0.5 },
       color: c.color ?? NO_COLOR,
+      gap: Math.max(0, c.gap ?? 0),
     })),
     motionBlur: { ...NO_BLUR, ...(d.motionBlur ?? {}) },
     texts: d.texts ?? [],

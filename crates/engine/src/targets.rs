@@ -145,6 +145,11 @@ fn monitor_info(handle: HMONITOR) -> Option<MonitorInfo> {
     })
 }
 
+pub fn window_monitor_size(hwnd: isize) -> Option<(u32, u32)> {
+    let m = monitor_info(unsafe { MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTONEAREST) })?;
+    Some((m.width, m.height))
+}
+
 pub fn find_monitor(device: Option<&str>) -> Option<MonitorInfo> {
     let all = monitors();
     device

@@ -150,9 +150,20 @@ pub struct TimelineClip {
     pub transition: Transition,
     #[serde(default)]
     pub color: ColorAdjust,
+    /// Empty time on the timeline before this clip, in seconds.
+    #[serde(default)]
+    pub gap: f64,
 }
 
 impl TimelineClip {
+    pub fn gap(&self) -> f64 {
+        if self.gap > 0.0005 {
+            self.gap
+        } else {
+            0.0
+        }
+    }
+
     pub fn duration(&self) -> f64 {
         ((self.end - self.start) / self.speed.max(0.05)).max(0.0)
     }
@@ -252,21 +263,74 @@ impl ProjectDoc {
             return 0.0;
         }
         let (a, b) = (&self.clips[i - 1], &self.clips[i]);
-        if b.transition.xfade().is_none() {
+        if b.transition.xfade().is_none() || b.gap() > 0.0 {
             return 0.0;
         }
         let limit = a.duration().min(b.duration()) / 2.0;
         b.transition.duration.min(limit).max(0.0)
     }
 
+    /// Where each clip starts on the timeline, counting gaps and transitions.
+    pub fn starts(&self) -> Vec<f64> {
+        let mut t = 0.0;
+        let mut out = Vec::with_capacity(self.clips.len());
+        for (i, c) in self.clips.iter().enumerate() {
+            let start = (t + c.gap() - self.overlap(i)).max(0.0);
+            out.push(start);
+            t = start + c.duration();
+        }
+        out
+    }
+
+    /// Where the last video clip ends.
+    pub fn video_end(&self) -> f64 {
+        let starts = self.starts();
+        match (starts.last(), self.clips.last()) {
+            (Some(s), Some(c)) => s + c.duration(),
+            _ => 0.0,
+        }
+    }
+
+    /// The length of the whole timeline: the end of the last item on any track.
     pub fn duration(&self) -> f64 {
-        (0..self.clips.len())
-            .map(|i| self.clips[i].duration() - self.overlap(i))
-            .sum::<f64>()
+        let texts = self.texts.iter().map(|t| t.start.max(0.0) + t.duration.max(0.0));
+        let music = self.music.iter().map(|m| m.start.max(0.0) + m.duration.max(0.0));
+        texts
+            .chain(music)
+            .fold(self.video_end(), f64::max)
             .max(0.0)
     }
 
+    /// The short side of the frame that keeps the source pixels one to one:
+    /// the frame is as tall as the tallest clip and at least as wide as the
+    /// widest.
+    pub fn original_resolution(&self) -> u32 {
+        let mut r: f64 = 0.0;
+        for c in &self.clips {
+            let (w, h) = (c.width.max(0.0), c.height.max(0.0));
+            if w < 16.0 || h < 16.0 {
+                continue;
+            }
+            let short = match self.aspect.as_str() {
+                "9:16" => h * 9.0 / 16.0,
+                "1:1" => h,
+                _ => h.max(w * 9.0 / 16.0),
+            };
+            r = r.max(short);
+        }
+        if r < 16.0 {
+            return 1080;
+        }
+        (((r / 2.0).round() as u32) * 2).clamp(240, 4320)
+    }
+
+    /// The frame size for an export resolution. 0 means the original size.
     pub fn frame_size(&self, resolution: u32) -> (u32, u32) {
+        let resolution = if resolution == 0 {
+            self.original_resolution()
+        } else {
+            resolution
+        };
         let r = resolution.max(16);
         let long = ((r as f64 * 16.0 / 9.0) / 2.0).round() as u32 * 2;
         match self.aspect.as_str() {

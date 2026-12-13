@@ -57,12 +57,23 @@ pub fn output_fps(doc: &ProjectDoc, s: &ExportSettings) -> f64 {
     if s.fps > 0 {
         return s.fps as f64;
     }
-    let source = doc.clips.iter().map(|c| c.fps).fold(0.0, f64::max);
-    if source < 1.0 {
-        60.0
-    } else {
-        source.min(120.0)
+    source_rate(doc.clips.iter().map(|c| c.fps).fold(0.0, f64::max))
+}
+
+/// The frame rate a clip was recorded at. Game recordings have a variable
+/// frame rate, so their average (say 94 or 119.3) is rounded to the rate
+/// they were set to record at.
+pub fn source_rate(average: f64) -> f64 {
+    if average < 1.0 {
+        return 60.0;
     }
+    if average > 61.0 {
+        return 120.0;
+    }
+    [24.0, 25.0, 30.0, 50.0, 60.0]
+        .into_iter()
+        .min_by(|a: &f64, b: &f64| (a - average).abs().total_cmp(&(b - average).abs()))
+        .unwrap_or(60.0)
 }
 
 pub fn video_kbps(doc: &ProjectDoc, s: &ExportSettings) -> u32 {
@@ -73,8 +84,8 @@ pub fn video_kbps(doc: &ProjectDoc, s: &ExportSettings) -> u32 {
     let load = (w as f64 * h as f64 * output_fps(doc, s)) / (1920.0 * 1080.0 * 60.0);
     let base = match s.quality {
         Quality::Low => 7_000.0,
-        Quality::Medium => 14_000.0,
-        _ => 26_000.0,
+        Quality::Medium => 15_000.0,
+        _ => 30_000.0,
     };
     let codec = match s.format {
         Format::H264 => 1.0,
@@ -143,6 +154,12 @@ pub fn placement(c: &TimelineClip, fw: u32, fh: u32) -> Placement {
     Placement { x, y, w, h }
 }
 
+/// Resize with a sharp filter. When the size already matches, ffmpeg passes
+/// the picture through untouched.
+fn scale_to(w: i64, h: i64) -> String {
+    format!("scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1")
+}
+
 fn place_filter(c: &TimelineClip, fw: u32, fh: u32) -> String {
     let p = placement(c, fw, fh);
     let (fw, fh) = (fw as i64, fh as i64);
@@ -158,7 +175,7 @@ fn place_filter(c: &TimelineClip, fw: u32, fh: u32) -> String {
             c.crop.w, c.crop.h, c.crop.x, c.crop.y
         );
     }
-    let _ = write!(f, "scale={}:{}:flags=bicubic,setsar=1", p.w, p.h);
+    let _ = write!(f, "{}", scale_to(p.w, p.h));
     let left = p.x.max(0);
     let top = p.y.max(0);
     let right = (p.x + p.w).min(fw);
@@ -287,11 +304,10 @@ pub fn plan(
                 "[{input}:v:0]{timing},split[bg{i}][fg{i}];\
                  [bg{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,\
                  crop={bw}:{bh},gblur=sigma={BLUR_SIGMA},lutyuv=y=16+(val-16)*0.8:u=128+(val-128)*0.8:v=128+(val-128)*0.8,scale={fw}:{fh}:flags=bilinear,setsar=1[bb{i}];\
-                 [fg{i}]{}scale={}:{}:flags=bicubic,setsar=1[ff{i}];\
+                 [fg{i}]{}{}[ff{i}];\
                  [bb{i}][ff{i}]overlay=x={}:y={}:shortest=0{tail}",
                 crop_only(c),
-                p.w,
-                p.h,
+                scale_to(p.w, p.h),
                 p.x,
                 p.y
             );
@@ -351,10 +367,44 @@ pub fn plan(
         }
     }
 
+    // Empty time on the timeline: black picture and silence.
+    let blank = |graph: &mut String, name: &str, d: f64| {
+        let _ = write!(
+            graph,
+            "color=c=black:s={fw}x{fh}:r={rate}:d={},format=yuv420p,setsar=1[{name}v];\
+             anullsrc=r=48000:cl=stereo,atrim=duration={},aformat=sample_fmts=fltp:channel_layouts=stereo[{name}a];",
+            num(d),
+            num(d)
+        );
+    };
+    let min_gap = 0.5 / fps;
     let mut vlast = "v0".to_string();
     let mut alast = "a0".to_string();
     let mut elapsed = doc.clips[0].duration();
+    let lead = doc.clips[0].gap();
+    if lead > min_gap {
+        blank(&mut graph, "g0", lead);
+        let _ = write!(
+            graph,
+            "[g0v][v0]concat=n=2:v=1:a=0,fps={rate}[vg0];[g0a][a0]concat=n=2:v=0:a=1[ag0];"
+        );
+        vlast = "vg0".into();
+        alast = "ag0".into();
+        elapsed += lead;
+    }
     for i in 1..doc.clips.len() {
+        let gap = doc.clips[i].gap();
+        if gap > min_gap {
+            blank(&mut graph, &format!("g{i}"), gap);
+            let _ = write!(
+                graph,
+                "[{vlast}][g{i}v]concat=n=2:v=1:a=0,fps={rate}[vg{i}];\
+                 [{alast}][g{i}a]concat=n=2:v=0:a=1[ag{i}];"
+            );
+            vlast = format!("vg{i}");
+            alast = format!("ag{i}");
+            elapsed += gap;
+        }
         let overlap = doc.overlap(i);
         let kind = doc.clips[i].transition.xfade();
         match kind {
@@ -381,7 +431,18 @@ pub fn plan(
         vlast = format!("vx{i}");
         alast = format!("ax{i}");
     }
-    let total = elapsed;
+    // Music or text can run past the last clip: keep going in black.
+    let total = doc.duration().max(elapsed);
+    if total - elapsed > min_gap {
+        blank(&mut graph, "gend", total - elapsed);
+        let _ = write!(
+            graph,
+            "[{vlast}][gendv]concat=n=2:v=1:a=0,fps={rate}[vgend];\
+             [{alast}][genda]concat=n=2:v=0:a=1[agend];"
+        );
+        vlast = "vgend".into();
+        alast = "agend".into();
+    }
 
     for (n, t) in texts.iter().enumerate() {
         let Some(o) = doc.texts.iter().find(|o| o.id == t.id) else {
@@ -492,7 +553,7 @@ pub fn plan(
     a.extend(args(["-filter_complex", &graph]));
     a.extend(args(["-map", "[vout]", "-map", "[aout]"]));
     a.extend(args(["-t", &num(total), "-r", &rate]));
-    a.extend(encoder.arguments(video_kbps(doc, s)));
+    a.extend(encoder.export_arguments(video_kbps(doc, s)));
     a.extend(args(["-g", &format!("{}", fps.round().max(1.0) as u32)]));
     a.extend(args([
         "-color_primaries",
@@ -636,6 +697,7 @@ mod tests {
             offset_y: 0.0,
             transition: Transition::default(),
             color: Default::default(),
+            gap: 0.0,
         }
     }
 
@@ -727,6 +789,74 @@ mod tests {
         assert_eq!(blend_filter(&doc, &slow, 60.0), "");
         assert_eq!(output_fps(&doc, &ExportSettings { resolution: 1080, fps: 0, format: Format::H264, quality: Quality::High, bitrate_kbps: 0, hardware: true }), 60.0);
         assert_eq!(doc.motion_blur.frames(120.0, 2.0), 4);
+    }
+
+    fn settings(resolution: u32, fps: u32) -> ExportSettings {
+        ExportSettings {
+            resolution,
+            fps,
+            format: Format::H264,
+            quality: Quality::High,
+            bitrate_kbps: 0,
+            hardware: true,
+        }
+    }
+
+    #[test]
+    fn original_keeps_the_source_size_and_rate() {
+        let mut c = clip("a", 2.0);
+        (c.width, c.height, c.fps) = (2560.0, 1440.0, 94.3);
+        let mut d = doc(vec![c.clone()]);
+        assert_eq!(d.frame_size(0), (2560, 1440));
+        assert_eq!(output_fps(&d, &settings(0, 0)), 120.0);
+        // a maximized window recording keeps its pixels and gets bars
+        c.height = 1370.0;
+        d.clips = vec![c];
+        assert_eq!(d.frame_size(0), (2560, 1440));
+        d.aspect = "9:16".into();
+        assert_eq!(d.frame_size(0), (770, 1368));
+        assert_eq!(source_rate(59.7), 60.0);
+        assert_eq!(source_rate(29.97), 30.0);
+        assert_eq!(source_rate(0.0), 60.0);
+        // the matching size gets at least what the recorder used
+        let mut c = clip("a", 2.0);
+        (c.width, c.height, c.fps) = (2560.0, 1440.0, 119.3);
+        assert!(video_kbps(&doc(vec![c]), &settings(0, 0)) >= 64_500);
+    }
+
+    #[test]
+    fn gaps_and_music_set_the_length() {
+        let mut b = clip("b", 2.0);
+        b.gap = 1.5;
+        b.transition = Transition {
+            kind: "crossfade".into(),
+            duration: 1.0,
+        };
+        let mut d = doc(vec![clip("a", 2.0), b]);
+        assert_eq!(d.overlap(1), 0.0);
+        assert_eq!(d.starts(), vec![0.0, 3.5]);
+        assert!((d.duration() - 5.5).abs() < 1e-9);
+        d.music.push(crate::project::MusicClip {
+            id: "m".into(),
+            path: "m.mp3".into(),
+            start: 0.0,
+            offset: 0.0,
+            duration: 9.0,
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            source_duration: 9.0,
+        });
+        assert!((d.video_end() - 5.5).abs() < 1e-9);
+        assert!((d.duration() - 9.0).abs() < 1e-9);
+        let enc = encoders::software(Codec::H264);
+        let p = plan(&d, &settings(720, 30), &[], &enc, Path::new("o.mp4")).unwrap();
+        assert!((p.duration - 9.0).abs() < 1e-9);
+        let at = p.args.iter().position(|x| x == "-filter_complex").unwrap();
+        let graph = &p.args[at + 1];
+        assert!(graph.contains("color=c=black:s=1280x720:r=30.00000:d=1.50000"), "{graph}");
+        assert!(graph.contains("d=3.50000"), "{graph}");
+        assert!(graph.contains("[m0]amix"), "{graph}");
     }
 
     #[test]

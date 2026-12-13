@@ -1,8 +1,18 @@
-import { Blend, Copy, FileWarning, Gauge, Music, Plus, Scissors, Trash2, Type, VolumeX } from "lucide-react";
+import {
+  ArrowLeftToLine,
+  Blend,
+  Copy,
+  FileWarning,
+  Gauge,
+  Music,
+  Plus,
+  Scissors,
+  Trash2,
+  Type,
+  VolumeX,
+} from "lucide-react";
 import {
   memo,
-  useRef,
-  useState,
   type ButtonHTMLAttributes,
   type PointerEvent,
   type ReactNode,
@@ -14,7 +24,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { media as mediaUrl } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { clamp, duration as formatDuration, timecode } from "@/lib/format";
-import type { Placed } from "../model/layout";
+import { clipGap, type Placed } from "../model/layout";
 import { useEditor, usePlayback } from "../model/store";
 import { MIN_CLIP, TRANSITIONS, type MusicClip, type TextOverlay } from "../model/types";
 import type { PreviewEngine } from "../preview/engine";
@@ -22,9 +32,9 @@ import { LANE } from "./constants";
 import { Waveform } from "./Waveform";
 
 export type Snap = (t: number) => number;
-type Snapper = (ignore: string, beforeIndex?: number) => Snap;
+type Snapper = (ignore: string | Set<string>, beforeIndex?: number, reach?: number) => Snap;
 
-function track(
+export function track(
   e: PointerEvent<HTMLElement>,
   onMove: (dx: number, ev: globalThis.PointerEvent) => void,
   onEnd?: (moved: boolean) => void,
@@ -123,10 +133,11 @@ export const ClipBlock = memo(function ClipBlock({
   item,
   zoom,
   selected,
+  lifted,
+  dragging,
   engineRef,
   snapper,
-  indexAt,
-  onDropIndex,
+  onGrab,
   shift,
   settled,
   onHold,
@@ -134,10 +145,13 @@ export const ClipBlock = memo(function ClipBlock({
   item: Placed;
   zoom: number;
   selected: boolean;
+  /** Being dragged right now. */
+  lifted: boolean;
+  /** Any clip is being dragged. */
+  dragging: boolean;
   engineRef: RefObject<PreviewEngine | null>;
   snapper: Snapper;
-  indexAt: (clientX: number) => number;
-  onDropIndex: (i: number | null) => void;
+  onGrab: (e: PointerEvent<HTMLElement>, item: Placed) => void;
   shift: number;
   settled: boolean;
   onHold: (hold: { index: number; px: number } | null) => void;
@@ -146,9 +160,6 @@ export const ClipBlock = memo(function ClipBlock({
   const entry = useEditor((s) => s.media[clip.path]);
   const select = useEditor((s) => s.select);
   const update = useEditor((s) => s.updateClip);
-  const move = useEditor((s) => s.moveClip);
-  const [dragX, setDragX] = useState<number | null>(null);
-  const target = useRef<number | null>(null);
   const token = entry?.state === "ready" ? entry.media.token : null;
   const width = Math.max(3, duration * zoom);
   const full = (clip.sourceDuration / clip.speed) * zoom;
@@ -192,21 +203,7 @@ export const ClipBlock = memo(function ClipBlock({
   const drag = (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    pick();
-    track(
-      e,
-      (dx, ev) => {
-        setDragX(dx);
-        target.current = indexAt(ev.clientX);
-        onDropIndex(target.current);
-      },
-      (moved) => {
-        setDragX(null);
-        onDropIndex(null);
-        if (moved && target.current !== null) move(clip.id, target.current);
-        target.current = null;
-      },
-    );
+    onGrab(e, item);
   };
 
   const fadeIn = Math.min(clip.fadeIn, duration / 2) * zoom;
@@ -214,21 +211,17 @@ export const ClipBlock = memo(function ClipBlock({
   const wave = 26;
   return (
     <>
-      <ContextMenu items={editMenu(pick)}>
+      <ContextMenu items={editMenu(() => !selected && pick())}>
         <div
           data-block
           onPointerDown={drag}
           className={cn(
             "group absolute inset-y-0 touch-none overflow-hidden rounded-md border-2 bg-raised",
             selected ? "border-accent-fg" : "border-transparent hover:border-tint/40",
-            dragX !== null && "z-30 opacity-85 shadow-xl shadow-shade/60",
-            settled && dragX === null && "transition-[left] duration-150 ease-out",
+            lifted && "z-30 cursor-grabbing opacity-90",
+            settled && !lifted && "transition-[left] duration-150 ease-out",
           )}
-          style={{
-            left: start * zoom + shift,
-            width,
-            transform: dragX !== null ? `translateX(${dragX}px)` : undefined,
-          }}
+          style={{ left: start * zoom + shift, width }}
         >
           {token && (
             <div
@@ -291,10 +284,36 @@ export const ClipBlock = memo(function ClipBlock({
           <Edge side="right" label="Trim end" visible={selected} onPointerDown={trim("out")} />
         </div>
       </ContextMenu>
-      {item.index > 0 && dragX === null && <Junction item={item} zoom={zoom} shift={shift} />}
+      {item.index > 0 && !dragging && clipGap(clip) === 0 && <Junction item={item} zoom={zoom} shift={shift} />}
     </>
   );
 });
+
+/**
+ * Empty time before a clip. The lane stays plain; on hover a small button
+ * closes the gap, which pulls this clip and the ones after it left.
+ */
+export function GapMark({ id, from, to, seconds }: { id: string; from: number; to: number; seconds: number }) {
+  const close = useEditor((s) => s.closeGap);
+  const width = to - from;
+  if (width < 4) return null;
+  return (
+    <div className="group/gap absolute inset-y-0 flex items-center justify-center" style={{ left: from, width }}>
+      {width > 26 && (
+        <TipButton
+          tip={`Close the ${formatDuration(seconds)} gap`}
+          data-block
+          aria-label="Close the gap"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => close(id)}
+          className="grid size-6 place-items-center rounded-full bg-raised text-dim opacity-0 transition-opacity group-hover/gap:opacity-100 hover:text-ink focus-visible:opacity-100 [&_svg]:size-3.5"
+        >
+          <ArrowLeftToLine />
+        </TipButton>
+      )}
+    </div>
+  );
+}
 
 function Fade({ side, width }: { side: "left" | "right"; width: number }) {
   return (
