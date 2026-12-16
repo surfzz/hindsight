@@ -89,7 +89,7 @@ export function Meter({
 }) {
   const tones = { accent: "bg-accent-fg", rec: "bg-rec", warn: "bg-warn", ok: "bg-ok" };
   return (
-    <div className={cn("h-1.5 overflow-hidden rounded-full bg-tint/8", className)}>
+    <div data-l="meter" className={cn("h-1.5 overflow-hidden rounded-full bg-tint/8", className)}>
       <div
         className={cn("h-full rounded-full transition-[width] duration-300", tones[tone])}
         style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }}

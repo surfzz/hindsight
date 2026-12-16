@@ -231,6 +231,40 @@ fn blend_filter(doc: &ProjectDoc, c: &crate::project::TimelineClip, out_fps: f64
     }
 }
 
+/// A file path as an option value inside a `-filter_complex` graph: escaped once for the
+/// option (`\ ' :`) and once more for the graph (`\ ' [ ] , ;`). Forward slashes avoid
+/// most of it.
+pub fn filter_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut once = String::with_capacity(path.len() + 8);
+    for ch in path.chars() {
+        if matches!(ch, '\\' | '\'' | ':') {
+            once.push('\\');
+        }
+        once.push(ch);
+    }
+    let mut twice = String::with_capacity(once.len() + 8);
+    for ch in once.chars() {
+        if matches!(ch, '\\' | '\'' | '[' | ']' | ',' | ';') {
+            twice.push('\\');
+        }
+        twice.push(ch);
+    }
+    twice
+}
+
+/// The clip's LUT, before the colour sliders like in the preview and the capture: in 16-bit
+/// RGB so nothing is lost to rounding, then back to 8-bit YUV for the sliders.
+fn look_filter(c: &TimelineClip) -> String {
+    match (&c.lut_file, c.has_lut()) {
+        (Some(file), true) => format!(
+            ",format=gbrp16le,lut3d=file={}:interp=trilinear,format=yuv444p",
+            filter_path(file)
+        ),
+        _ => String::new(),
+    }
+}
+
 fn color_filter(c: &crate::project::ColorAdjust) -> String {
     if c.is_neutral() {
         return String::new();
@@ -280,9 +314,10 @@ pub fn plan(
 
         let blur = doc.background == Background::Blur && !covers(c, fw, fh);
         let timing = format!(
-            "setpts=(PTS-STARTPTS)/{}{},fps={rate}:start_time=0{}",
+            "setpts=(PTS-STARTPTS)/{}{},fps={rate}:start_time=0{}{}",
             num(c.speed.max(0.05)),
             blend_filter(doc, c, fps),
+            look_filter(c),
             color_filter(&c.color)
         );
         let mut tail = format!(
@@ -848,6 +883,9 @@ mod tests {
             offset_y: 0.0,
             transition: Transition::default(),
             color: Default::default(),
+            lut: String::new(),
+            lut_strength: 1.0,
+            lut_file: None,
             gap: 0.0,
         }
     }
@@ -1068,5 +1106,187 @@ mod tests {
         let mono = crate::project::ColorAdjust { saturation: 0.0, ..neutral };
         let f = color_filter(&mono);
         assert!(f.contains("u=128+(val-128)*0.00000:") && f.ends_with("v=128+(val-128)*0.00000"), "{f}");
+    }
+
+    #[test]
+    fn a_look_is_used_only_once_it_is_baked_and_shows() {
+        let mut c: TimelineClip =
+            serde_json::from_str(r#"{"id":"a","path":"x.mp4","in":0,"out":2,"lut":"teal"}"#).unwrap();
+        // Not baked into a file yet: nothing.
+        assert_eq!(look_filter(&c), "");
+        c.lut_file = Some(r"C:\x\lut0.cube".into());
+        assert_eq!(look_filter(&c), ",format=gbrp16le,lut3d=file=C\\\\:/x/lut0.cube:interp=trilinear,format=yuv444p");
+        c.lut_strength = 0.0;
+        assert_eq!(look_filter(&c), "");
+    }
+
+    /// The whole export, end to end: a clip with an orange half and a teal half, exported to
+    /// H.264 with no look, with a red/blue swap look, and with the swap at half strength.
+    /// The exported frames are read back and compared with what the table says.
+    #[test]
+    fn an_exported_clip_shows_its_look() {
+        let ffmpeg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\src-tauri\binaries\ffmpeg\ffmpeg.exe");
+        if !ffmpeg.exists() {
+            eprintln!("skipped: no bundled FFmpeg");
+            return;
+        }
+        let tools = Tools { ffmpeg: ffmpeg.clone() };
+        let dir = std::env::temp_dir().join(format!("hindsight-lut-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.mkv");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xC03020:s=160x180:r=30:d=1", "-f", "lavfi", "-i", "color=c=0x1E7890:s=160x180:r=30:d=1"])
+            .args(["-filter_complex", "[0][1]hstack,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"])
+            .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", "ffv1"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let n = 17usize;
+        let v = |x: usize| x as f64 / (n - 1) as f64;
+        let mut swap = format!("LUT_3D_SIZE {n}\n");
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let _ = writeln!(swap, "{} {} {}", v(b), v(g), v(r));
+                }
+            }
+        }
+        let lut = dir.join("swap.cube");
+        std::fs::write(&lut, swap).unwrap();
+        let settings: ExportSettings =
+            serde_json::from_str(r#"{"resolution":180,"fps":30,"format":"h264","quality":"high","hardware":false}"#).unwrap();
+        let export = |name: &str, look: Option<&Path>| -> ([i32; 3], [i32; 3]) {
+            let mut doc: ProjectDoc = serde_json::from_value(serde_json::json!({
+                "aspect": "16:9",
+                "clips": [{"id": "a", "path": src.to_string_lossy(), "width": 320, "height": 180, "fps": 30, "in": 0, "out": 1}]
+            }))
+            .unwrap();
+            if let Some(file) = look {
+                doc.clips[0].lut = "x".into();
+                doc.clips[0].lut_file = Some(file.to_string_lossy().into_owned());
+            }
+            let out = dir.join(name);
+            run(&tools, &doc, &settings, &[], &out, &CancelToken::default(), |_, _| {}).unwrap();
+            let frame = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&out)
+                .args(["-vf", "select=eq(n\\,15),format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(frame.status.success(), "{}", String::from_utf8_lossy(&frame.stderr));
+            let (w, _h) = doc.frame_size(180);
+            let at = |x: usize| {
+                let p = &frame.stdout[(90 * w as usize + x) * 3..][..3];
+                [p[0] as i32, p[1] as i32, p[2] as i32]
+            };
+            (at(w as usize / 2 - 80), at(w as usize / 2 + 80))
+        };
+        let plain = export("plain.mp4", None);
+        let swapped = export("swap.mp4", Some(&lut));
+        let half = {
+            let mut t = String::from("LUT_3D_SIZE 17\n");
+            for b in 0..n {
+                for g in 0..n {
+                    for r in 0..n {
+                        let m = (v(r) + v(b)) / 2.0;
+                        let _ = writeln!(t, "{m} {} {m}", v(g));
+                    }
+                }
+            }
+            std::fs::write(&lut, t).unwrap();
+            export("half.mp4", Some(&lut))
+        };
+        let source = {
+            let frame = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-i"])
+                .arg(&src)
+                .args(["-vf", "select=eq(n\\,15),format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            let at = |x: usize| {
+                let p = &frame.stdout[(90 * 320 + x) * 3..][..3];
+                [p[0] as i32, p[1] as i32, p[2] as i32]
+            };
+            (at(80), at(240))
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("orange: plain {:?}, swapped {:?}, half {:?}", plain.0, swapped.0, half.0);
+        eprintln!("teal:   plain {:?}, swapped {:?}, half {:?}", plain.1, swapped.1, half.1);
+        let near = |a: [i32; 3], b: [i32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= 3);
+        for (p, s, h) in [(plain.0, swapped.0, half.0), (plain.1, swapped.1, half.1)] {
+            assert!(near(s, [p[2], p[1], p[0]]), "plain {p:?}, swapped {s:?}");
+            let m = (p[0] + p[2]) / 2;
+            assert!(near(h, [m, p[1], m]), "plain {p:?}, half {h:?}");
+        }
+        // And the plain export kept the source colours.
+        assert!(near(plain.0, source.0) && near(plain.1, source.1), "{plain:?} {source:?}");
+    }
+
+    #[test]
+    fn odd_paths_are_escaped_for_the_filter_graph() {
+        assert_eq!(filter_path(r"C:\a b\it's[1],x;y.cube"), r"C\\:/a b/it\\\'s\[1\]\,x\;y.cube");
+    }
+
+    /// Real frames through the bundled FFmpeg: a red/blue swap LUT at full and half strength,
+    /// from a path with a colon, quote, brackets, comma and semicolon in it, turns a known
+    /// orange into the colours the table says, within 2 levels.
+    #[test]
+    fn a_lut_changes_exported_frames_as_the_table_says() {
+        let ffmpeg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\src-tauri\binaries\ffmpeg\ffmpeg.exe");
+        if !ffmpeg.exists() {
+            eprintln!("skipped: no bundled FFmpeg");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("hindsight lut [it's], ok; {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = 17usize;
+        let mut cube = format!("LUT_3D_SIZE {n}\n");
+        let mut half = cube.clone();
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let v = |x: usize| x as f64 / (n - 1) as f64;
+                    let _ = writeln!(cube, "{} {} {}", v(b), v(g), v(r));
+                    let m = |a: usize, z: usize| (v(a) + v(z)) / 2.0;
+                    let _ = writeln!(half, "{} {} {}", m(r, b), v(g), m(b, r));
+                }
+            }
+        }
+        let run = |table: &str, name: &str| -> [i32; 3] {
+            let file = dir.join(name);
+            std::fs::write(&file, table).unwrap();
+            let mut clip: TimelineClip =
+                serde_json::from_str(r#"{"id":"a","path":"x.mp4","in":0,"out":2,"lut":"x"}"#).unwrap();
+            clip.lut_file = Some(file.to_string_lossy().into_owned());
+            let graph = format!(
+                "color=c=0xC03020:s=64x64:d=0.2,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv{},format=rgb24[o]",
+                look_filter(&clip)
+            );
+            let out = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let p = &out.stdout[(32 * 64 + 32) * 3..][..3];
+            [p[0] as i32, p[1] as i32, p[2] as i32]
+        };
+        let plain = {
+            let graph = "color=c=0xC03020:s=64x64:d=0.2,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,format=rgb24[o]";
+            let out = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-filter_complex", graph, "-map", "[o]", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            let p = &out.stdout[(32 * 64 + 32) * 3..][..3];
+            [p[0] as i32, p[1] as i32, p[2] as i32]
+        };
+        let swapped = run(&cube, "swap.cube");
+        let blended = run(&half, "half.cube");
+        let _ = std::fs::remove_dir_all(&dir);
+        let near = |a: [i32; 3], b: [i32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= 2);
+        assert!(near(swapped, [plain[2], plain[1], plain[0]]), "plain {plain:?}, swapped {swapped:?}");
+        let mid = (plain[0] + plain[2]) / 2;
+        assert!(near(blended, [mid, plain[1], mid]), "plain {plain:?}, half {blended:?}");
     }
 }

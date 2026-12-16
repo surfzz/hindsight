@@ -2,6 +2,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
+import { layoutInfo } from "@/lib/layouts";
+import { StatusBar } from "./StatusBar";
+import { useApp } from "./store";
 
 const win = getCurrentWindow();
 
@@ -30,6 +33,31 @@ export function Frame({
   notch?: ReactNode;
   children: ReactNode;
 }) {
+  // Settings > Layouts moves the page buttons; src/layouts.css does the rest of each look.
+  const frame = useApp((s) => layoutInfo(s.settings?.general.layout).frame);
+  if (frame === "rail") {
+    return (
+      <div data-wave-root className="app-fill l-frame relative isolate flex h-full flex-col">
+        <div className="flex min-h-0 flex-1">
+          <aside data-tauri-drag-region className="l-rail flex shrink-0 flex-col">
+            <div data-tauri-drag-region className="l-brand flex items-center">
+              <Mark className="pointer-events-none size-5 shrink-0" />
+              <span className="l-word pointer-events-none">Hindsight</span>
+            </div>
+            {notch}
+          </aside>
+          <div className="l-body relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden panel-fill">
+            <header data-tauri-drag-region className="l-head flex shrink-0 items-center gap-2.5">
+              {start}
+            </header>
+            <main className="relative min-h-0 flex-1">{children}</main>
+          </div>
+        </div>
+        <StatusBar />
+        <WindowButtons />
+      </div>
+    );
+  }
   return (
     <div data-wave-root className="app-fill relative isolate flex h-full flex-col p-2">
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl panel-fill">

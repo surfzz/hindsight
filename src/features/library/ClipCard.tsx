@@ -206,9 +206,9 @@ export const ClipCard = memo(function ClipCard({
           data-open
           className="pointer-events-none absolute inset-0 z-10 rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-fg"
         />
-        <div className="relative overflow-hidden rounded-lg">
+        <div data-l="thumb" className="relative overflow-hidden rounded-lg">
           <Thumb clip={clip} />
-          <span className="num pointer-events-none absolute right-2 bottom-2 rounded-md bg-black/75 px-1.5 py-0.5 text-xs text-white">
+          <span data-l="dur" className="num pointer-events-none absolute right-2 bottom-2 rounded-md bg-black/75 px-1.5 py-0.5 text-xs text-white">
             {duration(effectiveDuration(clip))}
           </span>
         </div>
@@ -220,7 +220,7 @@ export const ClipCard = memo(function ClipCard({
           </span>
         )}
         {!selecting && (
-          <div className="absolute top-3 right-3 flex translate-y-[-2px] items-center gap-1 opacity-0 transition-[opacity,translate] duration-150 group-focus-within:translate-y-0 group-focus-within:opacity-100 group-hover:translate-y-0 group-hover:opacity-100 has-[[data-state=open]]:translate-y-0 has-[[data-state=open]]:opacity-100">
+          <div data-l="actions" className="absolute top-3 right-3 flex translate-y-[-2px] items-center gap-1 opacity-0 transition-[opacity,translate] duration-150 group-focus-within:translate-y-0 group-focus-within:opacity-100 group-hover:translate-y-0 group-hover:opacity-100 has-[[data-state=open]]:translate-y-0 has-[[data-state=open]]:opacity-100">
             <ThumbAction
               label={clip.favorite ? "Remove from favorites" : "Add to favorites"}
               onClick={() => void setFavorite([clip], !clip.favorite)}
@@ -289,19 +289,25 @@ export const ClipCard = memo(function ClipCard({
               {clip.name}
             </span>
             {isNew(clip) && (
-              <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs leading-4 font-semibold text-ink">
+              <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs leading-4 font-medium text-ink">
                 New
               </span>
             )}
           </p>
           <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-dim">
-            <span
-              className="inline-flex h-4 min-w-0 items-center gap-1 rounded-sm bg-tint/7 px-1.5"
-              title={clip.game ?? undefined}
-            >
-              {clip.game && <Gamepad2 className="size-3 shrink-0" />}
-              <span className="truncate">{clip.game ?? kindLabel(clip)}</span>
-            </span>
+            {/* The game gets a tag; without one, the kind is plain text in the line, not another chip. */}
+            {clip.game ? (
+              <span
+                data-l="game"
+                className="inline-flex h-4 min-w-0 items-center gap-1 rounded-sm bg-tint/7 px-1.5"
+                title={clip.game}
+              >
+                <Gamepad2 className="size-3 shrink-0" />
+                <span className="truncate">{clip.game}</span>
+              </span>
+            ) : (
+              <span className="shrink-0">{kindLabel(clip)} ·</span>
+            )}
             <span className="shrink-0" title={fullDate(clip.createdAt)}>
               {relativeDate(clip.createdAt)}
             </span>

@@ -54,7 +54,7 @@ export function WhatsNew() {
         {(releases ?? []).map((r) => (
           <section key={r.version} className="grid gap-3">
             {(releases?.length ?? 0) > 1 && (
-              <h3 className="num text-xs font-medium tracking-wide text-faint uppercase">{r.version}</h3>
+              <h3 className="num text-xs font-medium text-faint">{r.version}</h3>
             )}
             <ul className="grid gap-3">
               {r.items.map((item) => (

@@ -30,12 +30,11 @@ import { ProjectCard, ProjectCardSkeleton } from "@/features/editor/ProjectCard"
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bitrate, bytes, duration, keyLabel, plural, resolutionLabel } from "@/lib/format";
-import { useClips, useLive, useProjects, useSize, useStorage } from "@/lib/hooks";
+import { useClips, useLive, useProjects, useSize, useStorage, useTween } from "@/lib/hooks";
+import { layoutMetrics } from "@/lib/layouts";
 import type { Clip, Settings, Status } from "@/lib/types";
 
-/** The narrowest clip card; the grid fits as many columns as this allows. */
-const CARD = 264;
-const GAP = 16;
+/** The narrowest clip card and the gap between cards (per layout); the grid fits as many columns as this allows. */
 
 type Filter = "all" | "favorites" | "today";
 
@@ -52,6 +51,7 @@ export function HomePage() {
   const { data: edited } = useClips({ kinds: ["export"], sort: "newest", limit: 6 });
   const { data: storage } = useStorage();
   const [ref, size] = useSize<HTMLDivElement>();
+  const { card: CARD, gap: GAP } = layoutMetrics(settings?.general.layout);
   const columns = Math.max(2, Math.floor((size.width + GAP) / (CARD + GAP)));
   const grid = { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: GAP };
 
@@ -74,7 +74,7 @@ export function HomePage() {
           <StartupHint />
         </div>
 
-        <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6">
+        <div data-l="cols" className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6">
           <div className="flex min-w-0 flex-col gap-8">
             <section>
               <Header
@@ -213,7 +213,7 @@ function Header({
 }) {
   return (
     <div className="mb-3 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2">
-      <h2 className="text-base font-semibold">{title}</h2>
+      <h2 data-l="h2" className="text-base font-semibold">{title}</h2>
       {count !== undefined && count > 0 && (
         <span className="num -ml-1 rounded-sm bg-tint/7 px-1.5 text-xs leading-5 text-ink">{count}</span>
       )}
@@ -227,12 +227,13 @@ function Dashed({ children }: { children: ReactNode }) {
   return <div className="rounded-xl border border-dashed border-line-strong">{children}</div>;
 }
 
-const PILL: Record<Status["state"], { label: string; dot: string; halo?: boolean; breathe?: boolean }> = {
+/** `blink`: the one moving thing on the page, the record light, and only while recording. */
+const PILL: Record<Status["state"], { label: string; dot: string; blink?: boolean }> = {
   off: { label: "Off", dot: "bg-faint" },
-  waiting: { label: "Standing by", dot: "bg-warn-dot", breathe: true },
-  starting: { label: "Starting", dot: "bg-warn-dot", breathe: true },
-  buffering: { label: "Live", dot: "bg-ok", halo: true },
-  recording: { label: "Recording", dot: "bg-rec", halo: true },
+  waiting: { label: "Standing by", dot: "bg-warn-dot" },
+  starting: { label: "Starting", dot: "bg-warn-dot" },
+  buffering: { label: "Live", dot: "bg-ok" },
+  recording: { label: "Recording", dot: "bg-rec", blink: true },
   paused: { label: "Paused", dot: "bg-rec" },
   error: { label: "Problem", dot: "bg-rec" },
 };
@@ -285,6 +286,8 @@ function Hero() {
     error: status.message ?? "",
   }[status.state];
   const pill = PILL[status.state];
+  /** The game's name, set apart in the title when the title ends with it. */
+  const game = status.state === "buffering" || status.state === "recording" ? status.target?.name : undefined;
   const buffer = filling
     ? `${held} s of ${replay} s ready`
     : { off: "Off", waiting: "Fills when a game starts", starting: "Starting…", error: "Stopped" }[
@@ -294,36 +297,38 @@ function Hero() {
   const canSave = status.buffered >= 1 && !status.saving;
   /** Save is the loud main action only when it can save (or is saving), and capture works. */
   const loudSave = status.state !== "error" && (canSave || status.saving);
-  const glow = recording ? "var(--rec)" : "var(--accent-fg)";
 
   return (
     <section
+      data-l="hero"
+      data-state={status.state}
       className={cn(
         "glass relative isolate overflow-hidden rounded-xl border bg-card transition-colors duration-200",
         recording ? "border-rec/45" : "border-line",
       )}
     >
-      {/* A soft light in the accent colour (red while recording) from behind the status ring. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10"
-        style={{
-          background: `radial-gradient(60% 150% at 0% 0%, color-mix(in oklab, ${glow} 13%, transparent), transparent 72%)`,
-        }}
-      />
       <div className="flex flex-wrap items-center gap-x-5 gap-y-4 p-5">
         <Orb status={status} elapsed={elapsed} />
         <div className="min-w-0 flex-1 basis-64">
-          <span className="inline-flex h-5.5 items-center gap-1.5 rounded-full bg-tint/7 px-2.5 text-2xs font-semibold tracking-wider text-ink uppercase">
-            <span className={cn("relative size-2 rounded-full", pill.dot, pill.breathe && "animate-breathe")}>
-              {pill.halo && !status.recording?.paused && (
-                <span className={cn("absolute inset-0 animate-halo rounded-full motion-reduce:hidden", pill.dot)} />
+          <span className="inline-flex h-5.5 items-center gap-1.5 rounded-full bg-tint/7 px-2.5 text-xs font-medium text-ink">
+            <span
+              className={cn(
+                "size-2 rounded-full",
+                pill.dot,
+                pill.blink && !status.recording?.paused && "animate-pulse-dot motion-reduce:animate-none",
               )}
-            </span>
+            />
             {pill.label}
           </span>
           <h1 className="mt-2 truncate text-2xl leading-8 font-semibold tracking-tight" title={title}>
-            {title}
+            {game && title.endsWith(game) ? (
+              <>
+                <span data-l="verb">{title.slice(0, -game.length)}</span>
+                {game}
+              </>
+            ) : (
+              title
+            )}
           </h1>
           <p className="mt-0.5 line-clamp-2 text-sm text-dim">{sub}</p>
         </div>
@@ -360,7 +365,13 @@ function Hero() {
               aria-busy={status.saving || undefined}
               onClick={() => void api.saveReplay()}
             >
-              {status.saving ? "Saving clip…" : `Save last ${savable(status, replay)} s`}
+              {status.saving ? (
+                "Saving clip…"
+              ) : (
+                <span>
+                  Save last <Count value={savable(status, replay)} /> s
+                </span>
+              )}
               <Key combo={settings.hotkeys.saveReplay} solid={loudSave} />
             </Button>
           )}
@@ -377,6 +388,7 @@ function Hero() {
           )}
           <Button
             size="lg"
+            data-l={recording ? "stop" : undefined}
             variant={recording ? "record" : "secondary"}
             className={recording ? undefined : QUIET}
             icon={
@@ -432,11 +444,16 @@ function Hero() {
   );
 }
 
-/** The main button: the accent fill with a thin top light and a soft glow. The fill itself stays
- * plain so its text keeps the accent's contrast. `hero-primary` (styles.css) swaps the fill when
- * the accent matches the surface, such as black on a dark theme. */
+/** A whole number that counts to each new value, like a tape counter (see `useTween`). */
+function Count({ value }: { value: number }) {
+  return <span className="tabular-nums">{Math.round(useTween(value))}</span>;
+}
+
+/** The main button: the accent fill with a thin edge and top light, and no coloured shadow. The fill
+ * stays plain so its text keeps the accent's contrast. `hero-primary` (styles.css) swaps the fill
+ * when the accent matches the surface, such as black on a dark theme. */
 export const PRIMARY =
-  "hero-primary shadow-[inset_0_0_0_1px_var(--accent-edge),inset_0_1px_0_rgb(255_255_255/0.16),0_6px_18px_-8px_var(--accent)]";
+  "hero-primary shadow-[inset_0_0_0_1px_var(--accent-edge),inset_0_1px_0_rgb(255_255_255/0.16)]";
 /** The other buttons: a quiet see-through fill with no outline. */
 export const QUIET = "border-transparent bg-tint/7 hover:bg-tint/12 active:bg-tint/9";
 
@@ -447,7 +464,7 @@ export function Key({ combo, solid = false }: { combo: string; solid?: boolean }
   return (
     <kbd
       className={cn(
-        "ml-1 inline-flex h-5 items-center rounded-[5px] px-1.5 font-sans text-xs font-semibold tabular-nums",
+        "ml-1 inline-flex h-5 items-center rounded-[5px] px-1.5 font-sans text-xs font-medium tabular-nums",
         solid ? "bg-black/22" : "bg-current/14",
       )}
     >
@@ -510,34 +527,27 @@ function savable(status: Status, seconds: number) {
 function Orb({ status, elapsed }: { status: Status; elapsed: number }) {
   const r = 33;
   const c = 2 * Math.PI * r;
-  const paused = status.recording?.paused ?? false;
   // While recording the ring is a still, full rec ring: the time inside is the recording's own,
   // so the ring must not track the replay buffer there.
   const fill =
     status.recording !== null ? 1 : Math.min(1, status.buffered / Math.max(1, status.replaySeconds));
   const color = TONE[status.state];
-  const pulse = (status.state === "buffering" || status.state === "recording") && !paused;
+  const read = status.recording?.paused ? "paused" : status.state;
   const held = Math.floor(Math.min(status.buffered, status.replaySeconds));
   const time = (t: string) => (
     <span className={cn("font-semibold tabular-nums", t.length > 5 ? "text-xs" : "text-[15px]")}>{t}</span>
   );
   const inner = {
     off: <Power className="size-5 text-faint" />,
-    waiting: <span className="block size-3 animate-breathe rounded-full bg-warn-dot" />,
-    starting: <span className="block size-3 animate-breathe rounded-full bg-warn-dot" />,
+    waiting: <span className="block size-3 rounded-full bg-warn-dot" />,
+    starting: <span className="block size-3 rounded-full bg-warn-dot" />,
     buffering: time(duration(held)),
     recording: time(duration(elapsed)),
     paused: <Pause className="size-5 text-rec" />,
     error: <TriangleAlert className="size-5 text-warn" />,
   }[status.state];
   return (
-    <div aria-hidden="true" className="relative grid size-18 shrink-0 place-items-center">
-      {pulse && (
-        <span
-          className="absolute inset-0 animate-ripple rounded-full motion-reduce:hidden"
-          style={{ boxShadow: `0 0 0 1.5px ${color}` }}
-        />
-      )}
+    <div aria-hidden="true" data-l="orb" className="relative grid size-18 shrink-0 place-items-center">
       <span
         className="absolute inset-[5px] rounded-full"
         style={{ background: `color-mix(in oklab, ${color} 11%, transparent)` }}
@@ -558,9 +568,32 @@ function Orb({ status, elapsed }: { status: Status; elapsed: number }) {
         />
       </svg>
       <span className="relative grid place-items-center">{inner}</span>
+      {/* Cutroom shows this readout in place of the ring (layouts.css); Classic keeps it hidden. */}
+      <span data-l="orb-read" data-state={read} className="hidden">
+        <span data-l="orb-cap">{READ[read]}</span>
+        <span data-l="orb-time">
+          {status.state === "buffering"
+            ? duration(held)
+            : status.recording !== null
+              ? duration(elapsed)
+              : "0:00"}
+          {status.state === "buffering" && <small>/ {duration(status.replaySeconds)}</small>}
+        </span>
+      </span>
     </div>
   );
 }
+
+/** The caption over the Cutroom readout: what the big time means. */
+const READ: Record<Status["state"], string> = {
+  off: "Off",
+  waiting: "Standby",
+  starting: "Starting",
+  buffering: "Replay",
+  recording: "Rec",
+  paused: "Paused",
+  error: "Stopped",
+};
 
 function FirstRun() {
   const settings = useApp((s) => s.settings);
@@ -641,6 +674,7 @@ function ProjectsPanel() {
 function StoragePanel() {
   const { data } = useStorage();
   const go = useApp((s) => s.go);
+  const tweenUsed = useTween(data?.library.totalBytes ?? 0, { from: 0 });
   const header = (
     <PanelHeader
       icon={<HardDrive />}
@@ -686,7 +720,7 @@ function StoragePanel() {
           <Ring value={share} tone={tone} />
           <div className="min-w-0">
             <p className="flex items-baseline gap-1.5">
-              <span className="num text-lg font-semibold">{bytes(used)}</span>
+              <span className="num text-lg font-semibold">{bytesLike(tweenUsed, used)}</span>
               <span className="truncate text-sm text-dim">
                 {data.limitBytes ? `of ${bytes(data.limitBytes)}` : "used"}
               </span>
@@ -724,6 +758,14 @@ function StoragePanel() {
   );
 }
 
+/** `n` bytes in the unit `bytes(target)` uses, so a count up to "41 GB" stays in GB the whole way. */
+function bytesLike(n: number, target: number) {
+  const [, unit = "B"] = bytes(target).split(" ");
+  const scale = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }[unit] ?? 1;
+  const v = n / scale;
+  return `${v < 10 && scale > 1 ? v.toFixed(1) : Math.round(v)} ${unit}`;
+}
+
 /** How full the library is, as a ring that turns amber and then red near the limit. */
 function Ring({ value, tone }: { value: number; tone: "accent" | "warn" | "rec" }) {
   const r = 22;
@@ -747,7 +789,7 @@ function Ring({ value, tone }: { value: number; tone: "accent" | "warn" | "rec" 
           transform="rotate(-90 26 26)"
         />
       </svg>
-      <span className="num absolute inset-0 grid place-items-center text-2xs font-semibold">
+      <span className="num absolute inset-0 grid place-items-center text-2xs font-medium">
         {Math.round(share * 100)}%
       </span>
     </div>
@@ -777,7 +819,7 @@ export function summary(s: Settings, status: Status | null) {
       monitor: "Monitor",
       window: r.window?.title ?? "Window",
     }[r.mode],
-    video: `${resolution}, ${r.fps} FPS`,
+    video: `${resolution}, ${r.fps} fps`,
     encoder: session?.encoder ?? (r.encoder === "auto" ? "Best hardware encoder" : r.encoder),
     bitrate: session ? bitrate(session.bitrateKbps) : r.autoBitrate ? "Automatic" : bitrate(r.bitrateKbps),
     audio:

@@ -11,6 +11,7 @@
       root.dataset.theme = saved.theme;
       root.dataset.accent = saved.accent;
       root.dataset.scheme = saved.scheme;
+      if (saved.layout) root.dataset.layout = saved.layout;
       for (var name in saved.vars) root.style.setProperty(name, saved.vars[name]);
     }
   } catch (e) {

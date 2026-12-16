@@ -15,6 +15,10 @@ pub const MAIN: &str = "main";
 
 /// The colour the window shows before the page paints, so it opens in the theme's colour.
 pub fn background(g: &General) -> Color {
+    // A layout with its own colours (Settings > Layouts) opens in its frame colour (--app in layouts.css).
+    if g.layout_palette() == Some("cutroom") {
+        return Color(11, 12, 14, 255);
+    }
     match g.theme.as_str() {
         "midnight" => Color(23, 23, 26, 255),
         "slate" => Color(43, 48, 58, 255),
@@ -50,7 +54,9 @@ fn hex(s: &str) -> Option<[u8; 3]> {
 /// last time and uses them only while this key still matches, so a theme picked since
 /// never flashes the old one.
 fn theme_key(g: &General) -> String {
-    if g.theme == "gradient" {
+    if let Some(layout) = g.layout_palette() {
+        format!("layout:{layout}")
+    } else if g.theme == "gradient" {
         format!("gradient:{}:{}:{}", g.gradient_from, g.gradient_to, g.gradient_angle)
     } else {
         g.theme.clone()
@@ -265,5 +271,24 @@ mod tests {
             theme_key(&general("gradient", "#13281a", "#4fa866")),
             "gradient:#13281a:#4fa866:135"
         );
+    }
+
+    #[test]
+    fn a_layout_with_its_own_colours_opens_in_them() {
+        let mut g = general("white", "", "");
+        g.layout = "cutroom".into();
+        assert_eq!(background(&g), Color(11, 12, 14, 255));
+        assert_eq!(theme_key(&g), "layout:cutroom");
+        g.layout_colors = false;
+        assert_eq!(background(&g), Color(255, 255, 255, 255));
+        assert_eq!(theme_key(&g), "white");
+    }
+
+    #[test]
+    fn a_removed_layout_opens_in_the_theme() {
+        let mut g = general("white", "", "");
+        g.layout = "reel".into();
+        assert_eq!(background(&g), Color(255, 255, 255, 255));
+        assert_eq!(theme_key(&g), "white");
     }
 }

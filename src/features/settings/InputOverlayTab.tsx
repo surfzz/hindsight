@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Keyboard, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, NumberInput, Segmented, Slider } from "@/components/ui/form";
+import { useApp } from "@/app/store";
 import { api, on } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { inputThemeColors, whenThemeSettles } from "@/lib/theme";
+import { inputThemeColors, pinColors, whenThemeSettles } from "@/lib/theme";
 import type { InputKey, InputLive, InputOverlay, InputPosition, InputPreset, InputTheme } from "@/lib/types";
 import { NowPlayingScene } from "./NowPlayingScene";
 import { Group, Row, Toggle, useSettings } from "./parts";
@@ -32,6 +33,28 @@ const NAME_AT = 0.35;
 const CPS_AT = 0.72;
 const FONT = '"Segoe UI Variable Text", "Segoe UI", sans-serif';
 const FRAME = { width: 1920, height: 1080 };
+/* Proof mode's date and time bar, as in paint.rs. */
+const STAMP = 34;
+const STAMP_MIN = 440;
+const STAMP_INSET = 14;
+const CLOCK_TEXT = 17;
+const NOTE_TEXT = 13;
+/* Proof mode's chips for keys outside the block, as in paint.rs. */
+const CHIP_W = 118;
+const CHIP_H = 36;
+const CHIP_MIN = 56;
+const CHIP_SPACING = 16;
+const CHIP_TEXT = 15;
+const CHIP_FROM = 0.5;
+const CHIP_TO = 0.55;
+const CHIP_BUMP = 0.06;
+const BURST = 0.45;
+const BURST_LIGHT = 0.42;
+const CHIP_COLS = 2;
+const CHIP_PER_COL = 7;
+const CHIP_AREA_W = CHIP_COLS * CHIP_W + (CHIP_COLS - 1) * GAP;
+/** How faint keys are while Proof mode hides them. */
+const MUTED = 0.4;
 const MAX_KEYS = 32;
 
 type Box = { l: number; t: number; r: number; b: number };
@@ -41,11 +64,102 @@ interface Layout {
   /** Left, middle and right button. */
   buttons: [Box, Box, Box] | null;
   pad: Box | null;
+  /** Proof mode's date and time bar across the top. */
+  stamp: Box | null;
+  /** Proof mode's column of chips, on the side facing into the screen. */
+  side: { column: Box; left: boolean; fromTop: boolean } | null;
   width: number;
   height: number;
 }
 
-function layoutOf(keys: InputKey[], mouse: boolean, pad: boolean): Layout {
+/**
+ * The layout, with Proof mode's bar across the top when `stamp` is set (as `Layout::with_stamp`),
+ * and its chips' column beside it when `side` is given (as `Layout::with_side`).
+ */
+export function layoutOf(keys: InputKey[], mouse: boolean, pad: boolean, stamp = false, side?: [boolean, boolean]): Layout {
+  const l = plainLayout(keys, mouse, pad);
+  if (!stamp) return l;
+  const down = STAMP + GAP;
+  const shift = (r: Box): Box => ({ l: r.l, t: r.t + down, r: r.r, b: r.b + down });
+  const width = Math.max(l.width, STAMP_MIN + 2 * EDGE);
+  const stamped: Layout = {
+    keys: l.keys.map(shift),
+    buttons: l.buttons && [shift(l.buttons[0]), shift(l.buttons[1]), shift(l.buttons[2])],
+    pad: l.pad && shift(l.pad),
+    stamp: { l: EDGE, t: EDGE, r: width - EDGE, b: EDGE + STAMP },
+    side: null,
+    width,
+    height: l.height + down,
+  };
+  return side ? withSide(stamped, side[0], side[1]) : stamped;
+}
+
+function withSide(l: Layout, left: boolean, fromTop: boolean): Layout {
+  const room = CHIP_AREA_W + CHIP_SPACING;
+  const over = (r: Box): Box => ({ l: r.l + room, t: r.t, r: r.r + room, b: r.b });
+  const at = left ? EDGE : l.width - EDGE + CHIP_SPACING;
+  const column = { l: at, t: EDGE, r: at + CHIP_AREA_W, b: l.height - EDGE };
+  const moved = left
+    ? { keys: l.keys.map(over), buttons: l.buttons && ([over(l.buttons[0]), over(l.buttons[1]), over(l.buttons[2])] as Layout["buttons"]), pad: l.pad && over(l.pad), stamp: l.stamp && over(l.stamp) }
+    : {};
+  return { ...l, ...moved, side: { column, left, fromTop }, width: l.width + room };
+}
+
+/** Which way Proof mode's chips go: toward the middle of the screen from the overlay's corner. As `side_of`. */
+export function sideOf(o: InputOverlay): [boolean, boolean] {
+  switch (o.position) {
+    case "custom":
+      return [o.x >= 0.5, o.y < 0.5];
+    case "top-left":
+      return [false, true];
+    case "top-right":
+      return [true, true];
+    case "bottom-right":
+      return [true, false];
+    default:
+      return [false, false];
+  }
+}
+
+type Chip = NonNullable<InputLive["chips"]>[number];
+
+/** A springy pop from 0 to 1 with one soft overshoot. As `spring`. */
+function spring(p: number) {
+  const x = Math.min(1, Math.max(0, p));
+  return x >= 1 ? 1 : 1 - Math.exp(-6 * x) * Math.cos(9 * x);
+}
+
+/** How a chip looks: its full-size box, how solid it is, its scale around the middle of its block side,
+ *  and its burst of colour. As `chip_look`. */
+function chipLook(side: NonNullable<Layout["side"]>, chip: Chip) {
+  const w = Math.min(CHIP_W, Math.max(CHIP_MIN, 26 + 8 * [...chip.name].length));
+  const h = CHIP_H;
+  const c = side.column;
+  const step = CHIP_H + GAP;
+  const col = Math.floor(Math.max(0, chip.slot) / CHIP_PER_COL);
+  const row = chip.slot - col * CHIP_PER_COL;
+  const mid = side.fromTop ? c.t + row * step + CHIP_H / 2 : c.b - row * step - CHIP_H / 2;
+  const shift = col * (CHIP_W + GAP);
+  const l = side.left ? c.r - shift - w : c.l + shift;
+  const inner = side.left ? l + w : l;
+  const show = Math.min(1, Math.max(0, chip.show));
+  const flash = Math.min(1, Math.max(0, chip.flash ?? 0));
+  let s: number;
+  let alpha: number;
+  if (chip.leaving) {
+    const e = show * show * (3 - 2 * show);
+    s = CHIP_TO + (1 - CHIP_TO) * e;
+    alpha = show ** 1.5;
+  } else {
+    s = CHIP_FROM + (1 - CHIP_FROM) * spring(show);
+    alpha = Math.min(1, show * 4);
+  }
+  if (!chip.leaving && show >= 1 && flash > 0.25) s += CHIP_BUMP * Math.sin((Math.PI * (1 - flash)) / 0.75);
+  const sx = Math.min(s, Math.max(1, CHIP_W / w));
+  return { box: { l, t: mid - h / 2, r: l + w, b: mid + h / 2 }, alpha, sx, sy: s, ax: inner, ay: mid, burst: chip.leaving ? 0 : flash * flash };
+}
+
+function plainLayout(keys: InputKey[], mouse: boolean, pad: boolean): Layout {
   const minX = Math.min(...keys.map((k) => k.x));
   const minY = Math.min(...keys.map((k) => k.y));
   let rects = keys.map((k) => {
@@ -69,7 +183,7 @@ function layoutOf(keys: InputKey[], mouse: boolean, pad: boolean): Layout {
   }
   const padBox = pad ? { l: x, t: (mouse ? PILL + GAP : 0) + EDGE, r: x + COLUMN, b: tall + EDGE } : null;
   const width = mouse || pad ? x - EDGE + COLUMN : blockW;
-  return { keys: rects, buttons, pad: padBox, width: Math.max(0, width) + 2 * EDGE, height: tall + 2 * EDGE };
+  return { keys: rects, buttons, pad: padBox, stamp: null, side: null, width: Math.max(0, width) + 2 * EDGE, height: tall + 2 * EDGE };
 }
 
 /** The pad's width over its height, inside the room the trail keeps from its edge. */
@@ -260,6 +374,25 @@ const POSITIONS: { value: Exclude<InputPosition, "custom">; label: string }[] = 
   { value: "bottom-right", label: "Bottom right" },
 ];
 
+/** Proof mode's keys, the left-hand block of a keyboard. As `proof::keys` in proof.rs. */
+export const PROOF_KEYS: InputKey[] = [
+  ...[1, 2, 3, 4, 5, 6].map((d) => key(`Digit${d}`, d - 0.5, 0)),
+  ...(
+    [
+      ["Tab", "QWERT"],
+      ["ShiftLeft", "ASDFG"],
+      ["ControlLeft", "ZXCVB"],
+    ] as const
+  ).flatMap(([first, letters], row) => [key(first, 0, row + 1, 1.5), ...[...letters].map((c, i) => key(`Key${c}`, 1.5 + i, row + 1))]),
+  key("AltLeft", 0, 4, 1.5),
+  key("Space", 1.5, 4, 5),
+];
+
+/** The overlay as Proof mode draws it: its own keys and the whole mouse, in the user's own look. As `proof::config`. */
+export function proofConfig(o: InputOverlay): InputOverlay {
+  return { ...o, enabled: true, preset: "custom", keys: PROOF_KEYS, mouse: true, movement: true, trail: true, cps: true };
+}
+
 /** Puts a new key at the end of the last row, or starts a new row when it would not fit. */
 function added(keys: InputKey[], code: string): InputKey[] {
   const w = widthOf(code);
@@ -280,10 +413,10 @@ function removed(keys: InputKey[], index: number): InputKey[] {
   return rest.map((k) => ({ ...k, y: rows.indexOf(k.y) }));
 }
 
-const REST: InputLive = { keys: [], left: 0, right: 0, wheel: 0, trail: [], distance: null, cps: null };
+const REST: InputLive = { keys: [], left: 0, right: 0, wheel: 0, trail: [], distance: null, cps: null, clock: null, note: null, muted: false, chips: [] };
 
 /** The theme's overlay colours as `#rrggbb`, kept fresh as the theme changes. */
-function useColors() {
+export function useColors() {
   const [colors, setColors] = useState<InputTheme>(inputThemeColors);
   useEffect(() => whenThemeSettles(() => setColors(inputThemeColors())), []);
   useEffect(() => {
@@ -295,7 +428,7 @@ function useColors() {
 }
 
 /** What the app reads right now, while this tab is open and the overlay is on. */
-function useLive(enabled: boolean, signature: string) {
+export function useLive(enabled: boolean, signature: string) {
   const [live, setLive] = useState<InputLive>(REST);
   useEffect(() => setLive(REST), [signature]);
   useEffect(() => {
@@ -322,7 +455,7 @@ const mixed = (a: string, b: string, t: number) => {
 };
 
 /** The overlay itself, drawn like the clip picture: flat fills in the theme's colours. */
-function Board({ layout, config, live, colors, className, style }: { layout: Layout; config: InputOverlay; live: InputLive; colors: InputTheme; className?: string; style?: React.CSSProperties }) {
+export function Board({ layout, config, live, colors, className, style }: { layout: Layout; config: InputOverlay; live: InputLive; colors: InputTheme; className?: string; style?: React.CSSProperties }) {
   const idle = colors.light ? 0.88 : 0.8;
   const own = HEX.test(config.keyColor) ? config.keyColor.toLowerCase() : null;
   const accent = own ?? "var(--accent)";
@@ -344,15 +477,33 @@ function Board({ layout, config, live, colors, className, style }: { layout: Lay
     fillOpacity: alpha + (1 - alpha) * level,
   });
   const cps = config.mouse && config.cps ? (live.cps ?? [0, 0]) : null;
+  /* Keys Proof mode hides draw unlit and faint, as `fill_at` and `text_at` with MUTED. */
+  const k = live.muted ? MUTED : 1;
+  const bar = layout.stamp;
   return (
     <svg viewBox={`0 0 ${layout.width} ${layout.height}`} className={className} style={style} aria-hidden>
+      {bar && (
+        <g>
+          <rect x={bar.l} y={bar.t} width={bar.r - bar.l} height={bar.b - bar.t} rx={KEY_ROUND} style={fill(0)} />
+          <text x={bar.l + STAMP_INSET} y={(bar.t + bar.b) / 2} dominantBaseline="central" style={{ font: `600 ${CLOCK_TEXT}px ${FONT}`, fill: colors.ink, fillOpacity: 0.94 }}>
+            {live.clock ?? ""}
+          </text>
+          {live.note && (
+            <text x={bar.r - STAMP_INSET} y={(bar.t + bar.b) / 2} textAnchor="end" dominantBaseline="central" style={{ font: `600 ${NOTE_TEXT}px ${FONT}`, fill: colors.ink, fillOpacity: 0.62 }}>
+              {live.note}
+            </text>
+          )}
+        </g>
+      )}
       {layout.keys.map((r, i) => {
-        const level = live.keys[i] ?? 0;
+        const level = live.muted ? 0 : (live.keys[i] ?? 0);
         const label = labelOf(config.keys[i]?.code ?? "").toUpperCase();
+        const base = fill(level);
+        const text = ink(level, [...label].length <= 2 ? 20 : 14);
         return (
           <g key={i}>
-            <rect x={r.l} y={r.t} width={r.r - r.l} height={r.b - r.t} rx={KEY_ROUND} style={fill(level)} />
-            <text x={(r.l + r.r) / 2} y={(r.t + r.b) / 2} textAnchor="middle" dominantBaseline="central" style={ink(level, [...label].length <= 2 ? 20 : 14)}>
+            <rect x={r.l} y={r.t} width={r.r - r.l} height={r.b - r.t} rx={KEY_ROUND} style={{ ...base, fillOpacity: (base.fillOpacity as number) * k }} />
+            <text x={(r.l + r.r) / 2} y={(r.t + r.b) / 2} textAnchor="middle" dominantBaseline="central" style={{ ...text, fillOpacity: text.fillOpacity * k }}>
               {label}
             </text>
           </g>
@@ -382,6 +533,29 @@ function Board({ layout, config, live, colors, className, style }: { layout: Lay
         );
       })}
       {layout.pad && <Pad p={layout.pad} config={config} live={live} fill={fill} />}
+      {layout.side && (
+        <g>
+          {(live.chips ?? []).map((chip, i) => {
+            const { box: r, alpha, sx, sy, ax, ay, burst } = chipLook(layout.side!, chip);
+            if (alpha <= 0.004) return null;
+            const base = fill(chip.level);
+            const text = ink(chip.level, CHIP_TEXT);
+            const h = r.b - r.t;
+            const cx = (r.l + r.r) / 2;
+            return (
+              <g key={`${chip.name}-${i}`} transform={`translate(${ax} ${ay}) scale(${sx} ${sy}) translate(${-ax} ${-ay})`}>
+                <rect x={r.l} y={r.t} width={r.r - r.l} height={h} rx={h / 2} style={{ ...base, transition: "none", fillOpacity: (base.fillOpacity as number) * alpha }} />
+                {burst > 0.004 && (
+                  <rect x={r.l} y={r.t} width={r.r - r.l} height={h} rx={h / 2} style={{ fill: mixHex(accentHex, "#ffffff", BURST_LIGHT), fillOpacity: BURST * burst * alpha }} />
+                )}
+                <text x={cx} y={(r.t + r.b) / 2} textAnchor="middle" dominantBaseline="central" style={{ ...text, fillOpacity: text.fillOpacity * alpha }}>
+                  {chip.name}
+                </text>
+              </g>
+            );
+          })}
+        </g>
+      )}
     </svg>
   );
 }
@@ -601,9 +775,13 @@ function useCatch(onKey: (code: string) => void) {
 export function InputOverlayTab() {
   const [s, patch] = useSettings();
   const o = s.inputOverlay;
+  const proving = s.proof.enabled;
+  /* While Proof mode is on, clips get its layout in this overlay's look, so the previews show that. */
+  const shown = proving ? proofConfig(o) : o;
   const colors = useColors();
-  const layout = layoutOf(o.keys, o.mouse, o.movement);
-  const live = useLive(o.enabled, `${o.keys.map((k) => k.code).join(",")}|${o.mouse}|${o.movement}|${o.trail}|${o.distance}|${o.cps}`);
+  const layout = layoutOf(shown.keys, shown.mouse, shown.movement, proving, proving ? sideOf(o) : undefined);
+  const live = useLive(shown.enabled, `${proving}|${shown.keys.map((k) => k.code).join(",")}|${shown.mouse}|${shown.movement}|${shown.trail}|${shown.distance}|${shown.cps}`);
+  const go = useApp((x) => x.go);
   const [note, setNote] = useState<string | null>(null);
   const set = (change: Partial<InputOverlay>) => patch((d) => void (d.inputOverlay = { ...d.inputOverlay, ...change }));
 
@@ -624,19 +802,30 @@ export function InputOverlayTab() {
   return (
     <>
       <Group title="Input overlay" description="Shows the keys and mouse buttons you press, drawn into your clips and recordings so viewers can follow along.">
+        {proving && (
+          <Row
+            label="Proof mode is on"
+            hint="Clips show every gameplay key, the whole mouse and a clock instead of the keys below. The look below still applies."
+          >
+            <Button size="sm" variant="secondary" onClick={() => go("settings", "proof")}>
+              Proof mode settings
+            </Button>
+          </Row>
+        )}
         <Toggle
           label="Show my inputs in clips"
           hint="Not shown on your screen while you play. Only the keys below are read, and nothing you type is saved."
           checked={o.enabled}
+          disabled={proving}
           onChange={(v) => set({ enabled: v })}
         />
-        <Row label="Preview" stacked hint={o.enabled ? "Press your keys and click to try it." : "Turn it on to try it with your own keys."}>
-          <div className="relative grid min-h-36 w-full place-items-center overflow-hidden rounded-xl px-6 py-7 ring-1 ring-line">
+        <Row label="Preview" stacked hint={shown.enabled ? "Press your keys and click to try it." : "Turn it on to try it with your own keys."}>
+          <div className="l-pin relative grid min-h-36 w-full place-items-center overflow-hidden rounded-xl px-6 py-7 ring-1 ring-line" style={pinColors(colors)}>
             <NowPlayingScene top hud={false} />
             {layout.width > 2 * EDGE ? (
               <Board
                 layout={layout}
-                config={o}
+                config={shown}
                 live={live}
                 colors={colors}
                 className="relative h-auto max-w-full"
@@ -650,7 +839,7 @@ export function InputOverlayTab() {
 
       </Group>
 
-      <Group title="Keys">
+      <Group title="Keys" description={proving ? "Not used while Proof mode is on. They come back when you turn it off." : undefined}>
         <Row label="Layout" hint={o.preset === "custom" ? "Your own keys. Pick a layout to start over." : undefined}>
           <Segmented
             label="Layout"
@@ -725,7 +914,7 @@ export function InputOverlayTab() {
       <Group title="Look">
         <Row label="In a clip" stacked hint="Where it sits and how big it is in a 1080p clip. Drag it to move it.">
           <div className="w-full">
-            <Stage config={o} layout={layout} live={live} colors={colors} disabled={!o.enabled} onPlace={(x, y) => set({ position: "custom", x, y })} />
+            <Stage config={shown} layout={layout} live={live} colors={colors} disabled={!shown.enabled} onPlace={(x, y) => set({ position: "custom", x, y })} />
           </div>
         </Row>
         <Row label="Position" hint={o.position === "custom" ? "Placed by dragging it in the picture above." : "Or drag it in the picture above."}>

@@ -5,6 +5,7 @@ import { App } from "./app/App";
 import { ErrorBoundary } from "./app/ErrorBoundary";
 import { queryClient } from "./lib/query";
 import "./styles.css";
+import "./layouts.css";
 
 window.addEventListener("contextmenu", (e) => {
   const t = e.target as HTMLElement;

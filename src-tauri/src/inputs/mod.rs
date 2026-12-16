@@ -7,15 +7,17 @@
 //! - The picture is drawn here and handed to the capture, which lays it over every frame on the
 //!   GPU before encoding, so it shows for window and display capture alike and never on screen.
 
+mod chips;
 mod keys;
 mod paint;
+mod proof;
 mod raw;
 
 use crate::state::AppState;
 use hindsight_engine::grade::{Overlay, OverlayImage};
 use hindsight_store::settings::InputOverlay;
 use hindsight_store::Settings;
-use paint::{Layout, Lit, Renderer, Theme};
+use paint::{Layout, Lit, Part, Renderer, Stamp, Theme};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -24,7 +26,15 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-static CONFIG: Mutex<Option<InputOverlay>> = Mutex::new(None);
+/// The overlay to draw, whether it is Proof mode's, and whether the click-opened-chat guard is on.
+#[derive(Clone, PartialEq)]
+struct Config {
+    overlay: InputOverlay,
+    proving: bool,
+    click_chat_guard: bool,
+}
+
+static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static THEME: Mutex<Option<Theme>> = Mutex::new(None);
 static WATCH_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 /// Bumped whenever the settings or the theme change, so the overlay is drawn again.
@@ -38,6 +48,8 @@ const IDLE: Duration = Duration::from_millis(150);
 /// How long a key or button takes to fill when pressed, and to fade out after it is let go.
 const PRESS: f32 = 0.04;
 const FADE: f32 = 0.11;
+/// How often chips look again at the keyboard layout in use, for the names of letters.
+const RELABEL: Duration = Duration::from_millis(500);
 const WHEEL_FADE: f32 = 0.2;
 /// How long a point of the mouse trail lasts, and the most points kept.
 const TRAIL_LIFE: f32 = 0.4;
@@ -94,7 +106,12 @@ fn styled(mut t: Theme, o: &InputOverlay) -> Theme {
 }
 
 pub fn apply(settings: &Settings) {
-    let next = sanitized(settings.input_overlay.clone());
+    let on = settings.proof.enabled;
+    let next = Config {
+        overlay: sanitized(if on { proof::config(&settings.input_overlay) } else { settings.input_overlay.clone() }),
+        proving: on,
+        click_chat_guard: settings.proof.click_chat_guard,
+    };
     let mut cfg = CONFIG.lock();
     if cfg.as_ref() != Some(&next) {
         *cfg = Some(next);
@@ -176,6 +193,23 @@ pub struct LiveState {
     pub distance: Option<String>,
     /// Clicks in the last second, left and right.
     pub cps: Option<[u32; 2]>,
+    /// Proof mode's date and time, why keys are hidden if they are, and whether they are.
+    pub clock: Option<String>,
+    pub note: Option<String>,
+    pub muted: bool,
+    /// Proof mode's chips for keys outside the block, oldest first.
+    pub chips: Vec<LiveChip>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveChip {
+    pub name: &'static str,
+    pub level: f32,
+    pub show: f32,
+    pub slot: f32,
+    pub flash: f32,
+    pub leaving: bool,
 }
 
 impl LiveState {
@@ -190,6 +224,10 @@ impl LiveState {
             trail: lit.trail.iter().map(|p| [fine(p.0), fine(p.1), r(p.2)]).collect(),
             distance: lit.distance.clone(),
             cps: lit.cps,
+            clock: lit.stamp.as_ref().map(|s| s.clock.clone()),
+            note: lit.stamp.as_ref().and_then(|s| s.note.clone()),
+            muted: lit.muted,
+            chips: lit.chips.iter().map(|c| LiveChip { name: c.name, level: r(c.level), show: r(c.show), slot: r(c.slot), flash: r(c.flash), leaving: c.leaving }).collect(),
         }
     }
 }
@@ -295,15 +333,18 @@ impl Live {
         }
     }
 
-    fn poll(&mut self, vks: &[u16], o: &InputOverlay) {
-        for (i, vk) in vks.iter().enumerate() {
-            if down(*vk) {
-                self.caught[i] = true;
+    /// Reads the keys and buttons, as far as Proof mode's gate lets them show.
+    fn poll(&mut self, vks: &[u16], o: &InputOverlay, gate: proof::Gate) {
+        if gate.keys() {
+            for (i, vk) in vks.iter().enumerate() {
+                if down(*vk) {
+                    self.caught[i] = true;
+                }
             }
         }
         if o.mouse {
             for (i, vk) in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().enumerate() {
-                self.button(i, down(vk));
+                self.button(i, gate.mouse() && down(vk));
             }
         }
     }
@@ -368,9 +409,98 @@ impl Live {
     }
 }
 
+/// Where everything sits, with Proof mode's date and time bar on top and its chips beside it
+/// when it is on.
+fn layout_of(o: &InputOverlay, proving: bool) -> Layout {
+    let l = Layout::with_stamp(&o.keys, o.mouse, o.movement, proving);
+    if !proving {
+        return l;
+    }
+    let (left, from_top) = side_of(o);
+    l.with_side(left, from_top)
+}
+
+/// Which way the chips go: toward the middle of the screen from the overlay's corner, so left
+/// of it in a right corner, and stacking down from the top in a top corner.
+fn side_of(o: &InputOverlay) -> (bool, bool) {
+    match o.position.as_str() {
+        "custom" => (o.x >= 0.5, o.y < 0.5),
+        "top-left" => (false, true),
+        "top-right" => (true, true),
+        "bottom-right" => (true, false),
+        _ => (false, false),
+    }
+}
+
+/// Proof mode's stamp and muted keys for what the gate lets show right now, or none without it.
+/// Returns whether anything visible changed.
+fn mark(lit: &mut Lit, gate: Option<proof::Gate>) -> bool {
+    let stamp = gate.map(|g| Stamp { clock: proof::clock(), note: g.note() });
+    let muted = gate.is_some_and(|g| !g.keys());
+    let changed = lit.stamp != stamp || lit.muted != muted;
+    lit.stamp = stamp;
+    lit.muted = muted;
+    changed
+}
+
+/// The last whole picture, so a tick of Proof mode's clock only draws the bar again, and chips
+/// moving only draw their column again.
+struct Drawn {
+    body: Lit,
+    stamp: Option<Stamp>,
+    chips: Vec<paint::Chip>,
+    layout: Layout,
+    theme: Theme,
+    scale: f32,
+    pixels: paint::Pixels,
+}
+
+/// Draws the overlay. When only Proof mode's clock or chips changed since the last picture,
+/// only those parts are drawn and laid into that picture.
+fn draw(r: &mut Renderer, last: &mut Option<Drawn>, layout: &Layout, labels: &[String], lit: &Lit, theme: &Theme, scale: f32) -> Option<paint::Pixels> {
+    let body = Lit { stamp: None, chips: Vec::new(), ..lit.clone() };
+    if let Some(d) = last.as_mut() {
+        if d.body == body && d.layout == *layout && d.theme == *theme && d.scale == scale {
+            let parts = [(Part::Stamp, d.stamp != lit.stamp), (Part::Side, d.chips != lit.chips)];
+            let laid = parts.into_iter().filter(|p| p.1).all(|(part, _)| {
+                r.render_part(layout, lit, theme, scale, part).is_some_and(|(p, at)| paste(&mut d.pixels, &p, at))
+            });
+            if laid {
+                d.stamp = lit.stamp.clone();
+                d.chips = lit.chips.clone();
+                return Some(paint::Pixels { data: d.pixels.data.clone(), width: d.pixels.width, height: d.pixels.height });
+            }
+        }
+    }
+    let p = r.render(layout, labels, lit, theme, scale)?;
+    let copy = paint::Pixels { data: p.data.clone(), width: p.width, height: p.height };
+    *last = Some(Drawn { body, stamp: lit.stamp.clone(), chips: lit.chips.clone(), layout: layout.clone(), theme: *theme, scale, pixels: copy });
+    Some(p)
+}
+
+/// Lays a part drawn on its own into the whole picture. Returns whether it fit.
+fn paste(into: &mut paint::Pixels, part: &paint::Pixels, at: paint::Region) -> bool {
+    let fits = at.x1 <= into.width && at.y1 <= into.height && at.x1 - at.x0 == part.width && at.y1 - at.y0 == part.height;
+    if !fits {
+        return false;
+    }
+    let row = (part.width * 4) as usize;
+    for y in 0..part.height as usize {
+        let to = ((at.y0 as usize + y) * into.width as usize + at.x0 as usize) * 4;
+        into.data[to..to + row].copy_from_slice(&part.data[y * row..(y + 1) * row]);
+    }
+    true
+}
+
 fn run(app: AppHandle) {
     let mut renderer: Option<Renderer> = None;
+    let mut drawn: Option<Drawn> = None;
     let mut live = Live::default();
+    let mut guard = proof::Guard::default();
+    let mut front = proof::Front::default();
+    let mut chips = chips::Chips::default();
+    let mut label_at = Instant::now();
+    let mut target: Option<(u32, bool)> = None;
     let mut seen = 0u64;
     let mut clip_set = false;
     let mut pace: Option<(u32, u32)> = None;
@@ -385,19 +515,23 @@ fn run(app: AppHandle) {
     let mut in_session = false;
     loop {
         let now = Instant::now();
-        let Some(o) = CONFIG.lock().clone() else {
+        let Some(Config { overlay: o, proving, click_chat_guard }) = CONFIG.lock().clone() else {
             std::thread::sleep(IDLE);
             continue;
         };
         let changes = CHANGES.load(Relaxed);
         if changes != seen {
             seen = changes;
-            live.reset(o.keys.len(), Layout::new(&o.keys, o.mouse, o.movement).aspect());
+            drawn = None;
+            live.reset(o.keys.len(), layout_of(&o, proving).aspect());
+            chips = chips::Chips::default();
             dirty_clip = true;
             dirty_preview = true;
         }
         if now >= pace_at {
-            pace = if o.enabled { app.try_state::<AppState>().and_then(|s| s.controller.session_pace()) } else { None };
+            let state = app.try_state::<AppState>();
+            pace = if o.enabled { state.as_ref().and_then(|s| s.controller.session_pace()) } else { None };
+            target = if proving { state.as_ref().and_then(|s| s.controller.session_target()) } else { None };
             pace_at = now + Duration::from_millis(250);
             // The distance counts from the start of each capture session.
             let session = pace.is_some();
@@ -431,7 +565,19 @@ fn run(app: AppHandle) {
             raw_at = now + Duration::from_secs(1);
         }
         let vks: Vec<u16> = o.keys.iter().filter_map(|k| keys::virtual_key(&k.code)).collect();
-        live.poll(&vks, &o);
+        // Proof mode: keys only count while the game is in front and nobody is typing.
+        let gate = proving.then(|| guard.poll(front.check(target, now), click_chat_guard, now, down));
+        live.poll(&vks, &o, gate.unwrap_or(proof::Gate::Open));
+        let open = gate.is_some_and(|g| g.keys());
+        if open {
+            chips.spell(guard.spelling());
+            chips.poll(down);
+            if now >= label_at {
+                label_at = now + RELABEL;
+                let layout = proof::front_layout();
+                chips.relabel(|vk| proof::typed(layout, vk));
+            }
+        }
         let (fps, height) = pace.unwrap_or((60, 1080));
         let clip_every = Duration::from_secs_f32(1.0 / fps.clamp(24, 240) as f32);
         let preview_every = Duration::from_secs_f32(1.0 / PREVIEW_FPS);
@@ -439,8 +585,15 @@ fn run(app: AppHandle) {
         if now - last_step >= step_every {
             let dt = (now - last_step).as_secs_f32().min(0.1);
             last_step = now;
-            let moved = if o.mouse || o.movement { raw::take() } else { (0, 0, 0) };
-            if live.step(dt, &o, moved) {
+            let mut moved = if o.mouse || o.movement { raw::take() } else { (0, 0, 0) };
+            if gate.is_some_and(|g| !g.mouse()) {
+                moved = (0, 0, 0);
+            }
+            let stepped = live.step(dt, &o, moved);
+            let shown = chips.step(dt, open);
+            let chipped = shown != live.lit.chips;
+            live.lit.chips = shown;
+            if mark(&mut live.lit, gate) || stepped || chipped {
                 dirty_clip = true;
                 dirty_preview = true;
             }
@@ -451,10 +604,10 @@ fn run(app: AppHandle) {
         if let (true, true, Some(r)) = (clip, dirty_clip && now - last_clip >= clip_every, renderer.as_mut()) {
             last_clip = now;
             dirty_clip = false;
-            let layout = Layout::new(&o.keys, o.mouse, o.movement);
+            let layout = layout_of(&o, proving);
             let labels: Vec<String> = o.keys.iter().map(|k| keys::label(&k.code)).collect();
             let scale = height as f32 / 1080.0 * factor(&o);
-            if let Some(p) = r.render(&layout, &labels, &live.lit, &styled(theme(), &o), scale) {
+            if let Some(p) = draw(r, &mut drawn, &layout, &labels, &live.lit, &styled(theme(), &o), scale) {
                 let image = Arc::new(OverlayImage {
                     pixels: p.data,
                     width: p.width,
@@ -692,6 +845,355 @@ mod tests {
                     std::fs::write(dir.join(format!("overlay-{preset}-{name}@{scale}x.png")), png).unwrap();
                 }
             }
+        }
+    }
+
+    #[test]
+    fn proof_mode_adds_the_stamp_and_hides_keys_when_it_must() {
+        let mut lit = Lit::default();
+        assert!(!mark(&mut lit, None));
+        assert!(mark(&mut lit, Some(proof::Gate::Open)));
+        let stamp = lit.stamp.clone().unwrap();
+        assert!(stamp.note.is_none() && !lit.muted && stamp.clock.contains(" UTC"));
+        assert!(mark(&mut lit, Some(proof::Gate::Typing)));
+        assert!(lit.muted && lit.stamp.as_ref().unwrap().note.as_deref() == Some("Keys hidden while typing"));
+        mark(&mut lit, Some(proof::Gate::Away));
+        assert!(lit.muted && lit.stamp.as_ref().unwrap().note.as_deref() == Some("Input paused: game not in front"));
+        assert!(mark(&mut lit, None));
+        assert!(lit.stamp.is_none() && !lit.muted);
+        // Keys do not light while typing or away, and the mouse only while away.
+        let o = sanitized(proof::config(&InputOverlay::default()));
+        let mut live = Live::default();
+        live.reset(o.keys.len(), 1.0);
+        live.poll(&[0xFFFF], &o, proof::Gate::Away);
+        assert!(live.caught.iter().all(|c| !c));
+        let s = LiveState::of(&Lit { stamp: Some(Stamp { clock: "x".into(), note: Some("y".into()) }), muted: true, ..Default::default() });
+        assert_eq!((s.clock.as_deref(), s.note.as_deref(), s.muted), (Some("x"), Some("y"), true));
+        let chip = paint::Chip { name: "M4", level: 0.123456, show: 1.0, slot: 0.5, flash: 0.0, leaving: false };
+        let s = LiveState::of(&Lit { chips: vec![chip], ..Default::default() });
+        assert_eq!((s.chips[0].name, s.chips[0].level, s.chips[0].slot), ("M4", 0.12, 0.5));
+    }
+
+    #[test]
+    fn proof_chips_sit_on_the_side_facing_into_the_screen() {
+        let o = sanitized(proof::config(&InputOverlay::default()));
+        for (position, left, from_top) in [("bottom-left", false, false), ("top-left", false, true), ("top-right", true, true), ("bottom-right", true, false)] {
+            let o = InputOverlay { position: position.into(), ..o.clone() };
+            assert_eq!(side_of(&o), (left, from_top), "{position}");
+            let layout = layout_of(&o, true);
+            let side = layout.side.as_ref().unwrap();
+            assert_eq!((side.left, side.from_top), (left, from_top));
+            // Every chip column fits at once.
+            assert!(paint::stack_height(chips::PER_COL) <= side.column.h(), "{position}");
+            assert!(side.column.w() >= 2.0 * paint::CHIP_W, "{position}");
+            assert!(layout_of(&o, false).side.is_none());
+        }
+        // A custom spot faces whichever way the middle of the screen is.
+        let custom = |x: f32, y: f32| side_of(&InputOverlay { position: "custom".into(), x, y, ..o.clone() });
+        assert_eq!((custom(0.1, 0.9), custom(0.9, 0.1)), ((false, false), (true, true)));
+    }
+
+    /// How long a Proof mode picture takes to draw, at 1080p, 1440p and 4K sizes. Printed with
+    /// `--nocapture`; the bound only catches something going badly wrong.
+    #[test]
+    fn proof_pictures_are_cheap_to_draw() {
+        let Some(mut r) = Renderer::new() else { return };
+        let o = sanitized(proof::config(&InputOverlay::default()));
+        let layout = layout_of(&o, true);
+        let labels: Vec<String> = o.keys.iter().map(|k| keys::label(&k.code)).collect();
+        let mut lit = Lit { keys: vec![0.0; o.keys.len()], cps: Some([0, 0]), distance: Some("0.00 m".into()), ..Default::default() };
+        let theme = Theme::dark([0.3, 0.45, 1.0]);
+        for height in [1080u32, 1440, 2160] {
+            let scale = height as f32 / 1080.0;
+            let frames = 200usize;
+            let mut size = (0, 0);
+            let mut total = Duration::ZERO;
+            // The first few warm up, and are not counted.
+            for i in 0..frames + 10 {
+                lit.stamp = Some(Stamp { clock: format!("2026-12-14 21:07:{:02}.{} UTC+1", (i / 10) % 60, i % 10), note: None });
+                lit.keys.iter_mut().enumerate().for_each(|(k, v)| *v = if k == i % 30 { 1.0 } else { 0.0 });
+                lit.trail = sample_trail(layout.aspect()).into_iter().map(|p| (p.0, p.1, (p.2 - i as f32 * 0.01).max(0.0))).collect();
+                let t = Instant::now();
+                let p = r.render(&layout, &labels, &lit, &theme, scale).unwrap();
+                if i >= 10 {
+                    total += t.elapsed();
+                    size = (p.width, p.height);
+                }
+            }
+            let per = total / frames as u32;
+            println!("proof picture at {height}p: {}x{}, {:.3} ms each", size.0, size.1, per.as_secs_f64() * 1000.0);
+            assert!(per < Duration::from_millis(40), "{per:?}");
+            // A clock tick with nothing else changing only draws the bar again, and chips
+            // moving only their column. Measured with chips popping in, sliding and fading out
+            // the whole time, at 30 looks a second as the preview steps.
+            for animated in [false, true] {
+                let mut last = None;
+                let mut total = Duration::ZERO;
+                let mut whole = None;
+                let mut chips = chips::Chips::default();
+                let names = [0x70u16, 0x05, 0x25, 0xA1, 0x71, 0x06];
+                for i in 0..frames + 10 {
+                    lit.stamp = Some(Stamp { clock: format!("2026-12-14 21:08:{:02}.{} UTC+1", (i / 10) % 60, i % 10), note: None });
+                    if animated {
+                        // A new key about every half second, held for a quarter of one.
+                        let held = names[(i / 15) % names.len()];
+                        chips.poll(|vk| vk == held && i % 15 < 8);
+                        let spelled: Vec<bool> = proof::SPELL.iter().map(|vk| *vk == b'H' as u16 && i % 40 < 5).collect();
+                        chips.spell(&spelled);
+                        lit.chips = chips.step(1.0 / 30.0, true);
+                    }
+                    let t = Instant::now();
+                    let p = draw(&mut r, &mut last, &layout, &labels, &lit, &theme, scale).unwrap();
+                    if i >= 10 {
+                        total += t.elapsed();
+                    }
+                    whole = Some(p);
+                }
+                let tick = total / frames as u32;
+                let what = if animated { "clock tick with chips moving" } else { "clock tick" };
+                println!("proof {what} at {height}p: {:.3} ms each", tick.as_secs_f64() * 1000.0);
+                assert!(tick < Duration::from_millis(40), "{tick:?}");
+                // And it is the very picture a whole draw gives.
+                let full = r.render(&layout, &labels, &lit, &theme, scale).unwrap();
+                assert!(whole.unwrap().data == full.data, "at {height}p, chips {animated}");
+            }
+        }
+        // The other per-look work: the clock, the guard keys and the window in front.
+        let t = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(proof::clock());
+        }
+        println!("clock text: {:.2} us each", t.elapsed().as_secs_f64() * 1000.0);
+        let mut guard = proof::Guard::default();
+        let mut front = proof::Front::default();
+        let t = Instant::now();
+        for _ in 0..1000 {
+            let now = Instant::now();
+            std::hint::black_box(guard.poll(front.check(None, now), false, now, down));
+        }
+        println!("guard and window check: {:.2} us each", t.elapsed().as_secs_f64() * 1000.0);
+        // Looking at the 64 named keys, which happens about every 12 ms while playing.
+        let mut chips = chips::Chips::default();
+        let t = Instant::now();
+        for _ in 0..1000 {
+            chips.poll(down);
+            chips.spell(guard.spelling());
+            std::hint::black_box(chips.step(0.004, true));
+        }
+        println!("chip keys look and step: {:.2} us each", t.elapsed().as_secs_f64() * 1000.0);
+        // Naming letters after the layout in use, twice a second.
+        let t = Instant::now();
+        for _ in 0..100 {
+            let layout = proof::front_layout();
+            chips.relabel(|vk| proof::typed(layout, vk));
+        }
+        println!("letter names from the layout: {:.2} us each", t.elapsed().as_secs_f64() * 10000.0);
+    }
+
+    /// Writes Proof mode's chip popup as 60 fps frames in every corner, and how long drawing it
+    /// takes, when HS_CHIP_DUMP names a folder.
+    #[test]
+    fn dump_chip_popup_when_asked() {
+        let Ok(dir) = std::env::var("HS_CHIP_DUMP") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        set_theme(&ThemeColors { surface: "#232428".into(), ink: "#ededf0".into(), accent: "#4c7dff".into(), accent_ink: "#ffffff".into(), light: false });
+        let base = sanitized(proof::config(&InputOverlay::default()));
+        let labels: Vec<String> = base.keys.iter().map(|k| keys::label(&k.code)).collect();
+        let mut r = Renderer::new().unwrap();
+        let clock = "2026-12-14 21:07:33.4 UTC+1".to_string();
+        let spell = |keys: &[u16]| proof::SPELL.iter().map(|vk| keys.contains(vk)).collect::<Vec<bool>>();
+        // What is held at each 60 fps frame: M4 tapped, then F2, H and P rolled in, M4 pressed
+        // again while still showing, then everything let go until the chips are gone.
+        let held = |f: usize| -> Vec<u16> {
+            let t = f as f32 / 60.0;
+            let mut k = Vec::new();
+            if t < 0.25 || (0.95..1.15).contains(&t) { k.push(0x05) }
+            if (0.4..1.3).contains(&t) { k.push(0x71) }
+            if (0.5..1.2).contains(&t) { k.push(b'H' as u16) }
+            if (0.6..1.25).contains(&t) { k.push(b'P' as u16) }
+            k
+        };
+        let mut report = String::new();
+        for corner in ["bottom-left", "top-left", "top-right", "bottom-right"] {
+            let o = InputOverlay { position: corner.into(), ..base.clone() };
+            let layout = layout_of(&o, true);
+            let out = dir.join(corner);
+            let _ = std::fs::create_dir_all(&out);
+            let mut c = chips::Chips::default();
+            let mut lit = Lit { keys: vec![0.0; o.keys.len()], stamp: Some(Stamp { clock: clock.clone(), note: None }), ..Default::default() };
+            lit.trail = sample_trail(layout.aspect());
+            for f in 0..150 {
+                let h = held(f);
+                c.poll(|v| h.contains(&v));
+                c.spell(&spell(&h));
+                lit.chips = c.step(1.0 / 60.0, true);
+                if corner == "bottom-left" || f % 6 == 0 {
+                    let p = r.render(&layout, &labels, &lit, &theme(), 1.0).unwrap();
+                    std::fs::write(out.join(format!("f{f:03}.png")), crate::imaging::png(&straight(&p.data), p.width, p.height)).unwrap();
+                }
+            }
+        }
+        // Cost: 14 chips popping in and bursting together, drawn the way the overlay draws them
+        // (only the chips' part again while the rest is unchanged), at 1080p and 1440p scale.
+        for scale in [1.0f32, 1.333] {
+            let o = base.clone();
+            let layout = layout_of(&o, true);
+            let lit0 = Lit { keys: vec![0.0; o.keys.len()], stamp: Some(Stamp { clock: clock.clone(), note: None }), ..Default::default() };
+            let many: Vec<u16> = vec![0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0xA1, 0x05, 0x06, 0x25, 0x26, 0x27];
+            // `plain` draws the same moving chips without the new scale and burst, close to how
+            // 1.2.44 drew them, to compare against.
+            let mut measure = |animate: bool, plain: bool| -> (f64, f64) {
+                let mut c = chips::Chips::default();
+                let mut last = None;
+                let mut times = Vec::new();
+                for f in 0..240 {
+                    // Animating: every key is pressed again every 0.4 s, so the chips keep popping and bursting.
+                    let down = if animate { f % 24 < 12 } else { true };
+                    c.poll(|v| down && many.contains(&v));
+                    c.spell(&spell(&[]));
+                    let mut chips = c.step(1.0 / 60.0, true);
+                    if !animate {
+                        for x in &mut chips { x.flash = 0.0; x.show = 1.0; }
+                    }
+                    if plain {
+                        for x in &mut chips { x.flash = 0.0; x.leaving = true; x.show = if x.show < 1.0 { 0.999 } else { 1.0 }; x.level = x.level.max(0.001) * (1.0 + f as f32 * 1e-6); }
+                    }
+                    let lit = Lit { chips, ..lit0.clone() };
+                    let t = std::time::Instant::now();
+                    let _ = draw(&mut r, &mut last, &layout, &labels, &lit, &theme(), scale);
+                    if f >= 30 { times.push(t.elapsed().as_secs_f64() * 1000.0) }
+                }
+                times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                (times.iter().sum::<f64>() / times.len() as f64, times[times.len() * 95 / 100])
+            };
+            let (still, still95) = measure(false, false);
+            let (moving, moving95) = measure(true, false);
+            let (plain, plain95) = measure(true, true);
+            let mut c = chips::Chips::default();
+            for _ in 0..30 { c.poll(|v| many.contains(&v)); c.spell(&spell(&[])); c.step(1.0 / 60.0, true); }
+            let full_lit = Lit { chips: c.step(1.0 / 60.0, true), ..lit0.clone() };
+            let t = std::time::Instant::now();
+            for _ in 0..50 { let _ = r.render(&layout, &labels, &full_lit, &theme(), scale); }
+            let full = t.elapsed().as_secs_f64() * 1000.0 / 50.0;
+            report += &format!("scale {scale}: chips' part, 14 chips held still (only what changes is drawn): mean {still:.3} ms, p95 {still95:.3} ms; 14 chips popping and bursting: mean {moving:.3} ms, p95 {moving95:.3} ms; same chips redrawn every frame without scale or burst: mean {plain:.3} ms, p95 {plain95:.3} ms; whole picture: {full:.3} ms\n");
+        }
+        std::fs::write(dir.join("timing.txt"), &report).unwrap();
+        println!("{report}");
+    }
+
+    /// Writes Proof mode pictures, and a sample 1080p frame with one laid over a plain backdrop
+    /// the way clips get it, when HS_PROOF_DUMP names a folder.
+    #[test]
+    fn dump_proof_pictures_when_asked() {
+        let Ok(dir) = std::env::var("HS_PROOF_DUMP") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        set_theme(&ThemeColors { surface: "#232428".into(), ink: "#ededf0".into(), accent: "#4c7dff".into(), accent_ink: "#ffffff".into(), light: false });
+        let o = sanitized(proof::config(&InputOverlay::default()));
+        let layout = layout_of(&o, true);
+        let labels: Vec<String> = o.keys.iter().map(|k| keys::label(&k.code)).collect();
+        let mut r = Renderer::new().unwrap();
+        let mut lit = Lit { keys: vec![0.0; o.keys.len()], left: 1.0, distance: Some("3.48 m".into()), cps: Some([7, 1]), ..Default::default() };
+        for code in ["KeyW", "KeyD", "ShiftLeft", "Space"] {
+            lit.keys[o.keys.iter().position(|k| k.code == code).unwrap()] = 1.0;
+        }
+        lit.trail = sample_trail(layout.aspect());
+        let clock = "2026-12-14 21:07:33.4 UTC+1".to_string();
+        // Chips as a few presses leave them: F2 let go, M4 held, then H and P held with it.
+        let sample_chips = || {
+            let mut c = chips::Chips::default();
+            let h = |k: u16| proof::SPELL.iter().map(|vk| *vk == k).collect::<Vec<bool>>();
+            for (vk, spelled, s) in [(0x71u16, 0, 0.2f32), (0, 0, 0.3), (0x05, 0, 0.1), (0x05, b'H' as u16, 0.1), (0x05, 0, 0.1), (0x05, b'P' as u16, 0.05)] {
+                for _ in 0..(s / 0.016) as usize {
+                    c.poll(|v| v == vk);
+                    c.spell(&h(spelled));
+                    c.step(0.016, true);
+                }
+            }
+            c.poll(|v| v == 0x05);
+            c.spell(&h(b'P' as u16));
+            c.step(0.016, true)
+        };
+        lit.chips = sample_chips();
+        assert_eq!(lit.chips.iter().map(|c| c.name).collect::<Vec<_>>(), ["F2", "M4", "H", "P"]);
+        // The same in the top-right corner, where they go left and down.
+        let o2 = InputOverlay { position: "top-right".into(), ..o.clone() };
+        let l2 = layout_of(&o2, true);
+        let lit2 = Lit { stamp: Some(Stamp { clock: clock.clone(), note: None }), trail: sample_trail(l2.aspect()), ..lit.clone() };
+        let p = r.render(&l2, &labels, &lit2, &theme(), 1.0).unwrap();
+        std::fs::write(dir.join("proof-chips-top-right.png"), crate::imaging::png(&straight(&p.data), p.width, p.height)).unwrap();
+        // A chip popping in and fading out, as the clip gets it at 30 fps.
+        let mut c = chips::Chips::default();
+        for frame in 0..48 {
+            c.poll(|v| v == 0x05 && frame < 8);
+            let lit = Lit { stamp: Some(Stamp { clock: clock.clone(), note: None }), chips: c.step(1.0 / 30.0, true), ..lit.clone() };
+            if frame % 3 == 0 {
+                let p = r.render(&layout, &labels, &lit, &theme(), 1.0).unwrap();
+                std::fs::write(dir.join(format!("chip-anim-{frame:02}.png")), crate::imaging::png(&straight(&p.data), p.width, p.height)).unwrap();
+            }
+        }
+        // Many keys held at once: block keys + 11 outside keys (2 columns of chips).
+        let mut many_c = chips::Chips::default();
+        let many_named = [0x70u16, 0x71, 0x72, 0xA1, 0x05]; // F1, F2, F3, R Shift, M4
+        let many_spell = [b'H' as u16, b'J' as u16, b'K' as u16, b'L' as u16, b'N' as u16, b'M' as u16];
+        let many_spelled: Vec<bool> = proof::SPELL.iter().map(|vk| many_spell.contains(vk)).collect();
+        for _ in 0..15 {
+            many_c.poll(|v| many_named.contains(&v));
+            many_c.spell(&many_spelled);
+            many_c.step(0.016, true);
+        }
+        let many_chips = many_c.step(0.016, true);
+        assert_eq!(many_chips.len(), many_named.len() + many_spell.len());
+        let many_lit = Lit {
+            stamp: Some(Stamp { clock: clock.clone(), note: None }),
+            chips: many_chips,
+            ..lit.clone()
+        };
+        let p_many = r.render(&layout, &labels, &many_lit, &theme(), 1.0).unwrap();
+        std::fs::write(dir.join("proof-many-keys.png"), crate::imaging::png(&straight(&p_many.data), p_many.width, p_many.height)).unwrap();
+
+        let shots = [
+            ("playing", Stamp { clock: clock.clone(), note: None }, false),
+            ("typing", Stamp { clock: clock.clone(), note: proof::Gate::Typing.note() }, true),
+            ("away", Stamp { clock, note: proof::Gate::Away.note() }, true),
+        ];
+        for (name, stamp, muted) in shots {
+            // Chips go at once while typing or away.
+            let chips = if muted { Vec::new() } else { lit.chips.clone() };
+            let lit = Lit { stamp: Some(stamp), muted, chips, ..lit.clone() };
+            let p = r.render(&layout, &labels, &lit, &theme(), 1.0).unwrap();
+            std::fs::write(dir.join(format!("proof-{name}.png")), crate::imaging::png(&straight(&p.data), p.width, p.height)).unwrap();
+            if name != "playing" {
+                continue;
+            }
+            // The overlay laid over a 1080p frame at its default corner and opacity.
+            let (w, h) = (1920u32, 1080u32);
+            let mut frame: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+                    let sky = [0.36 + 0.2 * fy, 0.55 + 0.15 * fy, 0.82 - 0.1 * fy];
+                    let ground = [0.28 + 0.05 * fx, 0.52, 0.3];
+                    let c = if fy > 0.62 + 0.04 * (fx * 9.0).sin() { ground } else { sky };
+                    frame.extend(c.iter().map(|v| (v * 255.0) as u8));
+                    frame.push(255);
+                }
+            }
+            let place = placement(&o, image(p.width, p.height), h);
+            let (ox, oy) = ((place.x * w as f32 - place.anchor.0 * p.width as f32) as u32, (place.y * h as f32 - place.anchor.1 * p.height as f32) as u32);
+            for y in 0..p.height {
+                for x in 0..p.width {
+                    let s = ((y * p.width + x) * 4) as usize;
+                    let a = p.data[s + 3] as f32 / 255.0 * place.alpha;
+                    let d = (((oy + y) * w + ox + x) * 4) as usize;
+                    // Premultiplied BGRA over straight RGBA.
+                    for (c, from) in [(0usize, 2usize), (1, 1), (2, 0)] {
+                        let v = p.data[s + from] as f32 * place.alpha + frame[d + c] as f32 * (1.0 - a);
+                        frame[d + c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            std::fs::write(dir.join("sample-frame-1080p.png"), crate::imaging::png(&frame, w, h)).unwrap();
         }
     }
 

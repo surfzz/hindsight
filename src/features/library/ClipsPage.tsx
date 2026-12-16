@@ -504,7 +504,7 @@ export function ClipsPage() {
 function SideHeading({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex h-7 items-center justify-between pr-0.5 pl-2.5">
-      <h2 className="text-2xs font-semibold tracking-wider text-dim uppercase">{children}</h2>
+      <h2 className="text-xs font-medium text-dim">{children}</h2>
       {action}
     </div>
   );

@@ -255,6 +255,7 @@ export const ClipBlock = memo(function ClipBlock({
             />
           )}
           <div
+            data-l={clip.muted ? undefined : "wave"}
             className={cn("absolute inset-x-0 bottom-0 bg-[#17324f]", clip.muted && "bg-[#2a2d33]")}
             style={{ height: wave }}
           >

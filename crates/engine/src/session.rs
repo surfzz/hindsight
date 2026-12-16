@@ -443,7 +443,7 @@ impl Recorder {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let capture = Arc::new(CaptureControl::default());
-        *capture.grade.lock() = v.grade;
+        *capture.grade.lock() = v.grade.clone();
 
         let audio_thread = match audio_worker {
             Some(w) if !audio_infos.is_empty() => {
@@ -481,7 +481,7 @@ impl Recorder {
                 converter,
                 grader: None,
                 grader_failed: false,
-                applied: Look { grade: v.grade, overlay: [None, None, None] },
+                applied: Look { grade: v.grade.clone(), overlay: [None, None, None] },
                 last_frame: None,
                 held: None,
                 encoder,
@@ -788,7 +788,7 @@ enum Exit {
     TargetLost,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Look {
     grade: Grade,
     overlay: [Option<OverlayKey>; 3],
@@ -832,9 +832,9 @@ impl VideoPipeline {
         size: (u32, u32),
         crop: Option<windows::Win32::Foundation::RECT>,
     ) -> windows::Win32::Graphics::Direct3D11::ID3D11Texture2D {
-        let grade = *self.control.grade.lock();
+        let grade = self.control.grade.lock().clone();
         let layers = self.control.layers();
-        self.applied = Look { grade, overlay: layers.each_ref().map(|o| o.as_ref().map(Overlay::key)) };
+        self.applied = Look { grade: grade.clone(), overlay: layers.each_ref().map(|o| o.as_ref().map(Overlay::key)) };
         if (grade.is_neutral() && layers.iter().all(Option::is_none)) || self.grader_failed {
             return texture.clone();
         }
@@ -863,7 +863,7 @@ impl VideoPipeline {
 
     fn look(&self) -> Look {
         Look {
-            grade: *self.control.grade.lock(),
+            grade: self.control.grade.lock().clone(),
             overlay: self.control.layers().each_ref().map(|o| o.as_ref().map(Overlay::key)),
         }
     }

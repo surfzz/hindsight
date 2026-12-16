@@ -102,11 +102,11 @@ export function PerfPanel() {
             <>
               <Row
                 k="Recording"
-                v={`${Math.round(r.fps)} / ${session.fps} FPS`}
+                v={`${Math.round(r.fps)} / ${session.fps} fps`}
                 tone={r.fps > 0 && r.fps < session.fps * 0.95 ? "warn" : undefined}
                 hint="Falls on purpose while the picture is not changing"
               />
-              <Row k="Source" v={`${Math.round(r.captureFps)} FPS`} />
+              <Row k="Source" v={`${Math.round(r.captureFps)} fps`} />
               <Row
                 k="Dropped"
                 v={total ? `${dropped} (${((dropped / total) * 100).toFixed(2)}%)` : "0"}

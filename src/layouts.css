@@ -1,0 +1,705 @@
+/* Layouts (Settings > Layouts). Classic is the plain app with no data-layout on <html>.
+   theme.ts sets html[data-layout] for Cutroom, and html[data-layout-colors] when its own colours
+   are on. The layout has two parts:
+   - its shape (frame, fonts, corners, sizes): only theme tokens, so it works with every theme;
+   - its colours: only under [data-layout-colors], laid over the plain charcoal theme.
+   Frame.tsx puts the page buttons on a bar down the left (l-rail) and a status bar along the
+   bottom (l-status). The pages mark the parts this file styles with data-l="…". Plain CSS, not in
+   a layer, so it sits above the Tailwind utilities.
+   Fonts are ones Windows ships with. Nothing here loops or glows. */
+
+/* ------------------------------------------------------------------ shared */
+html[data-layout] .island-corner {
+  background: transparent;
+}
+html[data-layout] .island-corner::before,
+html[data-layout] .island-corner::after,
+html[data-layout] .island::before,
+html[data-layout] .island::after {
+  display: none;
+}
+html[data-layout] .island {
+  background: transparent;
+  border-radius: 0;
+  height: auto;
+  padding: 0;
+}
+/* The page names always show; the layout hides them where it shows icons only. */
+html[data-layout] nav[aria-label="Pages"] button > span:last-child {
+  grid-template-columns: 1fr !important;
+  opacity: 1 !important;
+}
+html[data-layout] .l-head {
+  padding-right: 150px;
+}
+
+/* The input overlay and Proof mode previews keep the overlay's own look in every layout: the
+   default fonts, corners and sizes, and the theme's colours (pinColors in theme.ts). */
+html[data-layout] .l-pin {
+  --font-sans: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", "Cascadia Mono", monospace;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 13px;
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 13.5px;
+  --text-lg: 15px;
+  --spacing: 0.25rem;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  border-radius: 13px;
+}
+html[data-layout][data-layout-colors] .l-pin {
+  --raised: var(--pin-raised);
+  --ink: var(--pin-ink);
+  --accent: var(--pin-accent);
+  --accent-ink: var(--pin-accent-ink);
+}
+
+/* ================================================================== CUTROOM
+   An editing bay for game clips: one quiet dark frame (rail, title bar and status line) around a
+   rounded work area, soft corners (8-10 px controls, 12-14 px cards and panels), DIN-style
+   headings (Bahnschrift), mono numbers, and one signature: the playhead, a short rounded accent
+   bar that marks what is current. It sits beside the current rail item, settings tab, library row
+   and the armed capture card; it is the editor's playhead and every progress fill. Red is only a
+   small mark for recording. Nothing glows, nothing loops. */
+html[data-layout="cutroom"] {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-display: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 12.5px;
+  --text-lg: 14px;
+  --text-xl: 16px;
+  --text-2xl: 19px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 13px;
+  --radius-2xl: 14px;
+  --spacing: 0.22rem;
+  --playhead: 3px;
+}
+html[data-layout="cutroom"] body {
+  font-size: 12.5px;
+}
+
+/* ------------------------------------------------------------------ frame: rail + title bar + status bar */
+[data-layout="cutroom"] .l-rail {
+  width: 72px;
+  background: transparent;
+  align-items: center;
+  padding-bottom: 6px;
+}
+[data-layout="cutroom"] .l-brand {
+  align-self: stretch;
+  height: 40px;
+  justify-content: center;
+}
+/* The work area: one rounded panel inside the dark frame, like Classic's. */
+[data-layout="cutroom"] .l-body {
+  background: transparent;
+}
+[data-layout="cutroom"] .l-body > main {
+  margin-right: 8px;
+  overflow: hidden;
+  background: var(--panel-fill);
+  background-attachment: fixed;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+[data-layout="cutroom"] .l-word {
+  display: none;
+}
+[data-layout="cutroom"] .l-rail .island {
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+}
+[data-layout="cutroom"] .l-rail nav ul {
+  flex-direction: column;
+  gap: 2px;
+}
+/* A page button: the icon with its name under it. */
+[data-layout="cutroom"] .l-rail nav button {
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 58px;
+  height: 50px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--chrome-dim);
+  font-size: 10px;
+  font-weight: 500;
+}
+[data-layout="cutroom"] .l-rail nav button > span[aria-hidden]:first-child {
+  display: none;
+}
+[data-layout="cutroom"] .l-rail nav button > svg {
+  width: 18px;
+  height: 18px;
+}
+[data-layout="cutroom"] .l-rail nav button > span:last-child {
+  display: grid;
+  line-height: 12px;
+}
+[data-layout="cutroom"] .l-rail nav button > span:last-child span {
+  padding-left: 0;
+}
+[data-layout="cutroom"] .l-rail nav button > span[title] {
+  top: 5px;
+  left: 33px;
+}
+[data-layout="cutroom"] .l-rail nav button[aria-current="page"] {
+  color: var(--ink);
+  background: var(--raised);
+}
+[data-layout="cutroom"] .l-rail nav button[aria-current="page"] > svg {
+  color: var(--accent-fg);
+}
+/* The playhead on the current page, against the window's left edge. */
+[data-layout="cutroom"] .l-rail nav button[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 15px;
+  bottom: 15px;
+  width: var(--playhead);
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+[data-layout="cutroom"] .l-rail .island > span[aria-hidden] {
+  width: 32px;
+  height: 1px;
+  margin: 2px 0;
+}
+/* Save, record, pause and stop: tiles with a word under the icon. */
+[data-layout="cutroom"] .l-rail .island > div {
+  margin-top: auto;
+  flex-direction: column;
+  gap: 4px;
+}
+[data-layout="cutroom"] .l-rail .island > div button {
+  flex-direction: column;
+  gap: 3px;
+  width: 58px;
+  height: 46px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--chrome-dim);
+  font-size: 10px;
+  font-weight: 500;
+}
+[data-layout="cutroom"] .l-rail .island > div button svg {
+  width: 17px;
+  height: 17px;
+}
+[data-layout="cutroom"] .l-rail .island > div button::after {
+  line-height: 12px;
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="save"] {
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="save"]:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
+  color: var(--accent-fg);
+}
+[data-layout="cutroom"] .l-rail [data-l="save"]::after {
+  content: "Save";
+}
+[data-layout="cutroom"] .l-rail [data-l="rec"] svg {
+  color: var(--chrome-rec);
+}
+[data-layout="cutroom"] .l-rail [data-l="rec"]::after {
+  content: "Record";
+}
+[data-layout="cutroom"] .l-rail [data-l="pause"]::after {
+  content: "Pause";
+}
+[data-layout="cutroom"] .l-rail [data-l="resume"]::after {
+  content: "Resume";
+}
+/* While recording: a quiet dark tile. The time on top with a small red dot, and below it a
+   small red square with the word Stop. Paused: the dot and the time go grey. */
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"] {
+  display: grid;
+  grid-template: "time time" 12px "icon label" 12px / auto auto;
+  place-content: center;
+  align-items: center;
+  column-gap: 4px;
+  row-gap: 5px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  color: var(--chrome-dim);
+  filter: none;
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"]:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"] > span {
+  grid-area: time;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--ink);
+  font: 500 10.5px/12px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"] > span::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--rec);
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"] svg {
+  grid-area: icon;
+  justify-self: end;
+  width: 9px;
+  height: 9px;
+  color: var(--rec);
+}
+[data-layout="cutroom"] .l-rail .island > div [data-l="stop"]::after {
+  content: "Stop";
+  grid-area: label;
+}
+[data-layout="cutroom"] .l-rail .island > div:has([data-l="resume"]) [data-l="stop"] > span {
+  color: var(--dim);
+}
+[data-layout="cutroom"] .l-rail .island > div:has([data-l="resume"]) [data-l="stop"] > span::before {
+  background: var(--faint);
+}
+
+/* The title bar: the same dark tone as the rail, so the two read as one frame. */
+[data-layout="cutroom"] .l-head {
+  height: 40px;
+  padding-left: 4px;
+  background: transparent;
+}
+[data-layout="cutroom"] .l-head > button {
+  height: 28px;
+  border-radius: 8px;
+}
+[data-layout="cutroom"] .island-corner {
+  height: 40px;
+}
+[data-layout="cutroom"] .island-corner button > span {
+  border-radius: 8px;
+}
+
+/* The status bar along the bottom (StatusBar.tsx, only in this frame). */
+[data-layout="cutroom"] .l-status {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 26px;
+  padding: 0 20px 0 16px;
+  overflow: hidden;
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-layout="cutroom"] .l-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 12px;
+  padding: 0 12px;
+  border-left: 1px solid var(--line-strong);
+}
+[data-layout="cutroom"] .l-status-item:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+/* ------------------------------------------------------------------ type, keys, controls (all pages) */
+[data-layout="cutroom"] main :is(h1, h2, h3) {
+  font-family: var(--font-display);
+  letter-spacing: 0;
+}
+[data-layout="cutroom"] main h2.text-base {
+  font-size: 14px;
+}
+[data-layout="cutroom"] kbd {
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.35);
+}
+/* The chosen option of a segmented control: a raised key with orange text. */
+[data-layout="cutroom"] [role="radiogroup"].bg-field > button[aria-checked="true"] {
+  background: var(--raised);
+  color: var(--accent-fg);
+  box-shadow: none;
+}
+/* Lists of places (Settings, the library): the current one gets a raised row and the playhead. */
+[data-layout="cutroom"] main nav button:is([aria-current="page"], [aria-current="true"]) {
+  position: relative;
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: none;
+}
+[data-layout="cutroom"] main nav button:is([aria-current="page"], [aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: var(--playhead);
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+[data-layout="cutroom"] main nav button:is([aria-current="page"], [aria-current="true"]) svg {
+  color: var(--accent-fg);
+}
+/* Progress: a flat 4 px line with the accent fill. */
+[data-layout="cutroom"] [data-l="meter"],
+[data-layout="cutroom"] [data-l="meter"] > div {
+  border-radius: 999px;
+}
+
+/* ------------------------------------------------------------------ Home */
+[data-layout="cutroom"] main > div > div[class*="overflow-y-auto"] {
+  padding-top: 20px;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+[data-layout="cutroom"] main > div > div[class*="overflow-y-auto"] > div {
+  gap: 20px;
+}
+[data-layout="cutroom"] [data-l="cols"] {
+  grid-template-columns: minmax(0, 1fr) 272px;
+  gap: 20px;
+}
+[data-layout="cutroom"] [data-l="cols"] > div {
+  gap: 24px;
+}
+[data-layout="cutroom"] [data-l="h2"] {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* The capture card is the hero: a status tile with the big readout, the title, and a large Save.
+   The tile carries the state in its tone: the accent while the replay runs, red while recording. */
+[data-layout="cutroom"] [data-l="hero"] {
+  --tone: var(--faint);
+  position: relative;
+  border-radius: 14px;
+}
+[data-layout="cutroom"] [data-l="hero"]:is([data-state="buffering"], [data-state="starting"]) {
+  --tone: var(--accent-fg);
+}
+[data-layout="cutroom"] [data-l="hero"][data-state="waiting"] {
+  --tone: var(--warn-dot);
+}
+[data-layout="cutroom"] [data-l="hero"]:is([data-state="recording"], [data-state="paused"], [data-state="error"]) {
+  --tone: var(--rec);
+}
+[data-layout="cutroom"] [data-l="hero"]:is([data-state="recording"], [data-state="paused"]) {
+  border-color: color-mix(in oklab, var(--rec) 28%, var(--line));
+}
+[data-layout="cutroom"] [data-l="hero"] > div:first-child {
+  padding: 20px;
+  column-gap: 20px;
+}
+
+/* The status tile: a caption, then the time in large mono figures. */
+[data-layout="cutroom"] [data-l="orb"] {
+  display: flex;
+  width: auto;
+  height: 80px;
+  min-width: 136px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--tone) 30%, var(--line));
+  background: color-mix(in oklab, var(--tone) 8%, transparent);
+}
+[data-layout="cutroom"] [data-l="orb"] > :not([data-l="orb-read"]) {
+  display: none;
+}
+[data-layout="cutroom"] [data-l="orb-read"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+[data-layout="cutroom"] [data-l="orb-cap"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tone);
+  font: 600 10px/12px var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+[data-layout="cutroom"] [data-l="orb-cap"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+[data-layout="cutroom"] [data-l="orb-time"] {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ink);
+  font: 500 32px/36px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+[data-layout="cutroom"] [data-l="orb-time"] small {
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 16px;
+  letter-spacing: 0;
+}
+[data-layout="cutroom"] [data-l="orb-read"][data-state="recording"] [data-l="orb-time"] {
+  color: var(--rec);
+}
+[data-layout="cutroom"] [data-l="hero"]:is([data-state="off"], [data-state="waiting"], [data-state="starting"], [data-state="error"]) [data-l="orb-time"] {
+  color: var(--faint);
+}
+[data-layout="cutroom"] [data-l="orb-read"][data-state="paused"] [data-l="orb-time"] {
+  color: var(--dim);
+}
+
+/* The title: the verb quiet, the game in full ink. */
+[data-layout="cutroom"] [data-l="hero"] h1 {
+  margin-top: 8px;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="verb"] {
+  color: var(--dim);
+  font-weight: 500;
+}
+[data-layout="cutroom"] [data-l="hero"] > div:first-child p {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 20px;
+}
+/* The state tag above the title. */
+[data-layout="cutroom"] [data-l="hero"] > div:first-child > div > span:first-child {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+[data-layout="cutroom"] [data-l="hero"] > div:first-child > div:last-child button {
+  height: 44px;
+  min-width: 44px;
+  border-radius: 10px;
+}
+/* Stop while recording: a quiet key with a small red square, not a red slab. */
+[data-layout="cutroom"] [data-l="hero"] [data-l="stop"] {
+  background: var(--raised);
+  border-color: color-mix(in oklab, var(--rec) 35%, var(--line));
+  color: var(--ink);
+  box-shadow: none;
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="stop"]:hover {
+  background: var(--hover);
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="stop"] svg {
+  color: var(--rec);
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="stop"] kbd {
+  background: color-mix(in oklab, var(--ink) 9%, transparent);
+}
+[data-layout="cutroom"] [data-l="hero"] .hero-primary {
+  padding: 0 20px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+[data-layout="cutroom"] [data-l="hero"] button kbd {
+  height: 20px;
+  margin-left: 8px;
+  box-shadow: none;
+}
+
+/* The footer is a tray under the card: mono captions, a larger length switch and a stepped gauge. */
+[data-layout="cutroom"] [data-l="hero"] > div:last-child {
+  padding: 12px 20px;
+  column-gap: 32px;
+  border-top-color: var(--line);
+  background: color-mix(in oklab, var(--app) 30%, transparent);
+}
+[data-layout="cutroom"] [data-l="hero"] > div:last-child > div {
+  gap: 12px;
+}
+[data-layout="cutroom"] [data-l="hero"] > div:last-child > div > span:first-child {
+  color: var(--faint);
+  font: 500 10px/12px var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+[data-layout="cutroom"] [data-l="hero"] [role="radiogroup"] {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+}
+[data-layout="cutroom"] [data-l="hero"] [role="radiogroup"] > button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+[data-layout="cutroom"] [data-l="hero"] [role="radiogroup"] > button[aria-checked="true"] {
+  background: var(--raised);
+  color: var(--accent-fg);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-fg) 35%, transparent);
+}
+/* The buffer gauge: 20 steps, cut by a hard-edged mask, so it reads like a level meter. */
+[data-layout="cutroom"] [data-l="hero"] [data-l="meter"] {
+  width: 160px;
+  height: 10px;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--ink) 10%, transparent);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px);
+  mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px);
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="meter"] > div {
+  border-radius: 0;
+  background: var(--accent-fg);
+}
+[data-layout="cutroom"] [data-l="hero"]:is([data-state="off"], [data-state="waiting"], [data-state="starting"], [data-state="error"]) [data-l="meter"] > div {
+  background: var(--faint);
+}
+[data-layout="cutroom"] [data-l="hero"] [data-l="meter"] + span {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smaller windows: a tighter tray, so it stays on one row at 1040 px. */
+@media (max-width: 1199px) {
+  [data-layout="cutroom"] [data-l="hero"] > div:last-child {
+    column-gap: 20px;
+  }
+  [data-layout="cutroom"] [data-l="hero"] > div:last-child > div {
+    gap: 8px;
+  }
+  [data-layout="cutroom"] [data-l="hero"] [role="radiogroup"] > button {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  [data-layout="cutroom"] [data-l="hero"] [data-l="meter"] {
+    width: 96px;
+  }
+}
+
+/* ------------------------------------------------------------------ clip cards */
+[data-layout="cutroom"] article[data-clip] {
+  padding: 0;
+  border-radius: 12px;
+  background: var(--card);
+}
+[data-layout="cutroom"] article[data-clip] [data-l="thumb"] {
+  border-radius: 11px 11px 0 0;
+}
+[data-layout="cutroom"] article[data-clip] > div:last-of-type {
+  padding: 8px 10px 9px;
+}
+[data-layout="cutroom"] article[data-clip] > div:last-of-type > p:first-child {
+  font-size: 12.5px;
+}
+/* The game is a quiet line, not a chip; the size line stays mono. */
+[data-layout="cutroom"] article[data-clip] [data-l="game"] {
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--dim);
+}
+[data-layout="cutroom"] article[data-clip]:hover {
+  background: var(--raised);
+  border-color: var(--line-strong);
+  box-shadow: none;
+  transform: none;
+  translate: none;
+}
+/* A selected clip: an accent edge. */
+[data-layout="cutroom"] article[data-clip]:has(> button[aria-pressed="true"]) {
+  background: var(--card);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+/* The quick actions over the picture: small square keys in one row, no blur. */
+[data-layout="cutroom"] article[data-clip] [data-l="actions"] {
+  top: 6px;
+  right: 6px;
+  gap: 2px;
+}
+[data-layout="cutroom"] article[data-clip] [data-l="actions"] button {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 0.72);
+  backdrop-filter: none;
+}
+[data-layout="cutroom"] article[data-clip] [data-l="actions"] button:hover {
+  background: rgb(0 0 0 / 0.9);
+}
+[data-layout="cutroom"] [data-l="dur"] {
+  border-radius: 5px;
+  background: rgb(0 0 0 / 0.82);
+  color: #ffffff;
+}
+
+/* ------------------------------------------------------------------ editor */
+[data-layout="cutroom"] [data-l="playhead"],
+[data-layout="cutroom"] [data-l="playhead"] > div {
+  background: var(--accent);
+}
+[data-layout="cutroom"] [data-l="wave"] {
+  background: color-mix(in oklab, var(--accent) 14%, #17181b);
+}
+
+/* ------------------------------------------------------------------ Cutroom's own colours */
+html[data-layout="cutroom"][data-layout-colors] {
+  --app: #0b0c0e;
+  --panel: #121316;
+  --card: #17181c;
+  --raised: #1f2125;
+  --hover: #27292e;
+  --line: rgb(255 255 255 / 0.07);
+  --line-strong: rgb(255 255 255 / 0.13);
+  --ink: #e8e9ec;
+  --dim: #9da1aa;
+  --faint: #80848e;
+  --accent: #ff8a3d;
+  --accent-ink: #1c0e04;
+  --accent-fg: #ff9a57;
+  --accent-soft: rgb(255 138 61 / 0.13);
+  --accent-hover: #ff9b58;
+  --field: rgb(0 0 0 / 0.3);
+  --stage: #08090a;
+}
+[data-layout="cutroom"][data-layout-colors] [data-l="dur"] {
+  color: var(--accent-fg);
+}

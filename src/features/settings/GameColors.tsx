@@ -4,6 +4,7 @@ import { useApp } from "@/app/store";
 import { IconButton } from "@/components/ui/button";
 import { Select, Slider } from "@/components/ui/form";
 import { colorFilter, LOOKS } from "@/features/editor/model/types";
+import { LookThumb, LutPicker, MissingLook } from "@/features/looks/LutPicker";
 import { api, media } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useStats } from "@/lib/hooks";
@@ -25,23 +26,15 @@ function Preview({ rule }: { rule: GameColor }) {
     },
     staleTime: 60_000,
   });
-  const filter = colorFilter(rule) || undefined;
   return (
-    <div className="aspect-video w-44 shrink-0 overflow-hidden rounded-lg bg-stage ring-1 ring-line">
-      {clip ? (
-        <img src={media.thumb(clip.token)} alt="" loading="lazy" decoding="async" className="size-full object-cover" style={{ filter }} />
-      ) : (
-        <div
-          className="size-full"
-          style={{
-            filter,
-            background:
-              "linear-gradient(160deg, #3b82f6 0%, #22c55e 35%, #eab308 60%, #ef4444 85%), linear-gradient(0deg, #000, #fff)",
-            backgroundBlendMode: "multiply",
-          }}
-        />
-      )}
-    </div>
+    <LookThumb
+      src={clip ? media.thumb(clip.token) : null}
+      lut={rule.lut ?? ""}
+      strength={rule.lutStrength ?? 1}
+      filter={colorFilter(rule)}
+      split
+      className="w-44 shrink-0 self-start ring-1 ring-line"
+    />
   );
 }
 
@@ -104,6 +97,30 @@ function Rule({ rule, index }: { rule: GameColor; index: number }) {
             <span className="num w-11 text-right text-sm text-dim">{Math.round(rule[s.key] * 100)}%</span>
           </div>
         ))}
+        <div className="flex items-center gap-3">
+          <span className="w-20 text-sm text-dim">LUT</span>
+          <LutPicker
+            label={`LUT for ${rule.game}`}
+            className="flex-1"
+            value={rule.lut ?? ""}
+            onChange={(lut) => change({ lut, lutStrength: rule.lutStrength ?? 1 })}
+          />
+        </div>
+        {rule.lut ? (
+          <div className="flex items-center gap-3">
+            <span className="w-20 text-sm text-dim">Strength</span>
+            <Slider
+              label={`LUT strength for ${rule.game}`}
+              min={0}
+              max={1}
+              step={0.01}
+              value={rule.lutStrength ?? 1}
+              onChange={(v) => change({ lutStrength: Math.round(v * 100) / 100 })}
+            />
+            <span className="num w-11 text-right text-sm text-dim">{Math.round((rule.lutStrength ?? 1) * 100)}%</span>
+          </div>
+        ) : null}
+        <MissingLook value={rule.lut ?? ""} />
       </div>
     </div>
   );
@@ -121,7 +138,7 @@ export function GameColors() {
   return (
     <Group
       title="Game colors"
-      description="How each game looks in your clips. Applied while recording, so every clip comes out this way."
+      description="How each game looks in your clips. Applied while recording, so every clip comes out this way. Import a LUT (.cube, .3dl and more) to use a color look you already have."
     >
       {rules.map((r, i) => (
         <Rule key={r.game} rule={r} index={i} />
@@ -141,7 +158,7 @@ export function GameColors() {
             patch((d) => {
               d.recording.gameColors = [
                 ...(d.recording.gameColors ?? []),
-                { game, brightness: 1, contrast: 1, saturation: 1, since: Date.now() },
+                { game, brightness: 1, contrast: 1, saturation: 1, since: Date.now(), lut: "", lutStrength: 1 },
               ];
             })
           }

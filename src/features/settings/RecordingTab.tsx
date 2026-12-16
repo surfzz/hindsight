@@ -274,7 +274,7 @@ export function RecordingTab() {
                 d.recording.fps = v;
               })
             }
-            options={[30, 60, 120].map((v) => ({ value: v, label: `${v} FPS` }))}
+            options={[30, 60, 120].map((v) => ({ value: v, label: `${v} fps` }))}
           />
         </Row>
         <Row label="Encoder" hint="Hardware encoders run on a separate part of the graphics card.">

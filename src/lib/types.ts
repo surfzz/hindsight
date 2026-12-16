@@ -235,6 +235,8 @@ export interface AudioApps {
   perApp: boolean;
 }
 
+export type LayoutId = "classic" | "cutroom";
+
 export interface Settings {
   general: {
     launchOnStartup: boolean;
@@ -249,6 +251,10 @@ export interface Settings {
     gradientFrom: string;
     gradientTo: string;
     gradientAngle: number;
+    /** How the window is laid out (Settings > Layouts). */
+    layout: LayoutId;
+    /** Whether a layout other than Classic uses its own colours instead of the theme and accent. */
+    layoutColors: boolean;
   };
   recording: {
     backgroundCapture: boolean;
@@ -282,7 +288,7 @@ export interface Settings {
     bitrateKbps: number;
     apps: AppRule[];
   };
-  hotkeys: Record<HotkeyAction, string>;
+  hotkeys: Record<HotkeyAction, string> & { strict: boolean };
   storage: {
     libraryDir: string;
     maxGb: number;
@@ -296,6 +302,8 @@ export interface Settings {
   };
   nowPlaying: NowPlaying;
   inputOverlay: InputOverlay;
+  /** Proof mode: every gameplay key, the mouse and a clock burned into clips and recordings. */
+  proof: { enabled: boolean; clickChatGuard: boolean };
   onboarded: boolean;
   /** The last version whose "What's new" was shown. Empty for settings from 1.2.36 and earlier. */
   seenVersion: string;
@@ -374,6 +382,15 @@ export interface InputLive {
   distance: string | null;
   /** Clicks in the last second, left and right, when they are shown. */
   cps: [number, number] | null;
+  /** Proof mode's date and time, or null when it is off. */
+  clock?: string | null;
+  /** Proof mode's note beside the clock, like "Keys hidden while typing". */
+  note?: string | null;
+  /** Proof mode is hiding the keys right now. */
+  muted?: boolean;
+  /** Proof mode's chips for keys outside its block, oldest first: lit level, how far in (0 to 1), place in the stack,
+   *  the burst of colour from the last press (1 to 0), and whether it is shrinking away. */
+  chips?: { name: string; level: number; show: number; slot: number; flash?: number; leaving?: boolean }[];
 }
 
 /** The theme colours the input overlay is drawn in, as `#rrggbb`. */
@@ -427,6 +444,23 @@ export interface GameColor {
   contrast: number;
   saturation: number;
   since: number;
+  /** An imported LUT (look) applied before the sliders; empty for none. */
+  lut?: string;
+  /** How much of the LUT shows, 0..1. */
+  lutStrength?: number;
+}
+
+/** An imported LUT (colour look), kept in the app's data folder. */
+export interface LutInfo {
+  id: string;
+  name: string;
+  /** Grid points per side. */
+  size: number;
+  /** The kind of file it came from, like "cube" or "3dl". */
+  format: string;
+  /** The original file name. */
+  source: string;
+  added: number;
 }
 
 export type HotkeyAction =
@@ -434,13 +468,21 @@ export type HotkeyAction =
   | "toggleRecording"
   | "pauseRecording"
   | "openApp"
-  | "toggleMic";
+  | "toggleMic"
+  | "toggleProof";
 
 export interface HotkeyProblem {
   action: HotkeyAction;
   combo: string;
   reason: string;
   shared: boolean;
+}
+
+/** The last hotkey press that strict keybinds ignored, kept in memory only. */
+export interface SkippedHotkey {
+  action: HotkeyAction;
+  keys: string[];
+  secondsAgo: number;
 }
 
 export interface MediaInfo {

@@ -154,6 +154,8 @@ pub async fn start_export(
     let exports = state.exports.clone();
     let default_dir = state.paths.exports(&state.settings());
     let scratch_root = state.paths.cache.join("text");
+    let looks = state.paths.luts();
+    let mut request = request;
     blocking(move || {
         if request.doc.clips.is_empty() {
             bail!("Add at least one clip to the timeline before exporting.");
@@ -191,6 +193,27 @@ pub async fn start_export(
                 });
             }
             scratch = Some(dir);
+        }
+        // Each clip's look goes to FFmpeg as its own small table with the strength blended in.
+        for (i, clip) in request.doc.clips.iter_mut().enumerate() {
+            if !clip.has_lut() {
+                continue;
+            }
+            let dir = match &scratch {
+                Some(d) => d.clone(),
+                None => {
+                    let d = scratch_root.join(format!("{}", hindsight_store::now_ms()));
+                    std::fs::create_dir_all(&d)?;
+                    scratch = Some(d.clone());
+                    d
+                }
+            };
+            let file = dir.join(format!("lut{i}.cube"));
+            if let Err(e) = crate::luts::bake(&looks, &clip.lut, clip.lut_strength, &file, i + 1) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+            clip.lut_file = Some(file.to_string_lossy().into_owned());
         }
         Ok(exports.enqueue(ExportRequest {
             name: request.name,

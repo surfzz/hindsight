@@ -1,6 +1,7 @@
 import { blurFrames, colorFilter } from "../model/types";
 import { media as mediaUrl } from "@/lib/api";
 import { clamp } from "@/lib/format";
+import { LookRenderer, loadTable, loadedTable } from "@/lib/luts";
 import {
   activeIndex,
   aspectRatio,
@@ -35,6 +36,11 @@ class Player {
   private trailOn = false;
   private trailFresh = true;
   private readonly shade = document.createElement("div");
+  /** The clip's LUT, drawn over the video on the graphics card; made when first needed. */
+  private look: LookRenderer | null = null;
+  private lookOn = false;
+  private lookWant = "";
+  private lookLoop = false;
   private gain: GainNode | null = null;
   private sides: SideTrack[] | null = null;
   private sideToken = "";
@@ -86,11 +92,16 @@ class Player {
     this.video.disablePictureInPicture = true;
     this.video.addEventListener("seeked", () => {
       this.applyPending();
+      this.paintLook();
       this.repaintBlur();
       this.trailFresh = true;
     });
     Object.assign(this.trail.style, { position: "absolute", display: "none", pointerEvents: "none" });
-    this.video.addEventListener("loadeddata", () => this.repaintBlur());
+    this.video.addEventListener("loadeddata", () => {
+      this.paintLook();
+      this.repaintBlur();
+    });
+    this.video.addEventListener("play", () => this.runLook());
     this.frame.append(this.video, this.trail);
     this.root.append(this.blur, this.frame, this.shade);
     parent.append(this.root);
@@ -150,6 +161,7 @@ class Player {
     };
     Object.assign(this.video.style, box);
     Object.assign(this.trail.style, box);
+    this.setLook(c, box);
     this.blur.style.filter = `blur(5.5cqmin) brightness(0.8) ${color}`.trim();
     const show = blur && !covers(r);
     this.blur.style.display = show ? "block" : "none";
@@ -180,7 +192,7 @@ class Player {
       const g = this.trail.getContext("2d", { alpha: false });
       if (g && v.readyState >= 2) {
         g.globalAlpha = this.trailFresh ? 1 : 2 / (this.trailFrames + 1);
-        g.drawImage(v, 0, 0, w, h);
+        g.drawImage(this.lookOn && this.paintLook() ? this.look!.canvas : v, 0, 0, w, h);
         this.trailFresh = false;
       }
       if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw);
@@ -200,8 +212,80 @@ class Player {
     const h = Math.min(sh, sw / ratio);
     const x = (sw - w) / 2;
     const y = (sh - h) / 2;
+    if (this.lookOn && this.look) {
+      const k = this.look.canvas.width / sw;
+      const from = this.look.canvas;
+      g.drawImage(from, x * k, y * k, w * k, h * k, 0, 0, 64, 64);
+      g.drawImage(from, x * k, y * k, w * k, h * k, 7, 7, 50, 50);
+      return;
+    }
     g.drawImage(this.video, x, y, w, h, 0, 0, 64, 64);
     g.drawImage(this.video, x, y, w, h, 7, 7, 50, 50);
+  }
+
+  /** Shows the clip's LUT over the video, or takes it away. The table loads once, then it draws. */
+  private setLook(c: TimelineClip, box: Record<string, string>) {
+    const id = c.lut && c.lutStrength > 0.001 ? c.lut : "";
+    this.lookWant = id;
+    const table = id ? loadedTable(id) : undefined;
+    if (id && !table) {
+      void loadTable(id)
+        .then(() => {
+          if (this.lookWant === id) this.setLook(c, box);
+        })
+        .catch(() => undefined);
+    }
+    const want = !!table;
+    if (want && !this.look) {
+      this.look = new LookRenderer();
+      Object.assign(this.look.canvas.style, { position: "absolute", pointerEvents: "none" });
+      this.video.after(this.look.canvas);
+    }
+    if (want && this.look?.ok) {
+      this.look.setLook(table!, c.lutStrength);
+      Object.assign(this.look.canvas.style, box, { display: "block" });
+      this.lookOn = true;
+      this.paintLook();
+      this.runLook();
+    } else {
+      this.lookOn = false;
+      if (this.look) this.look.canvas.style.display = "none";
+    }
+  }
+
+  /** Draws the current video frame through the look. False when there is nothing to draw. */
+  private paintLook(): boolean {
+    const v = this.video;
+    if (!this.lookOn || !this.look || v.readyState < 2 || !v.videoWidth) return false;
+    const scale = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
+    const w = Math.max(2, Math.round(v.videoWidth * scale));
+    const h = Math.max(2, Math.round(v.videoHeight * scale));
+    const ok = this.look.draw(v, w, h);
+    if (!ok) {
+      this.lookOn = false;
+      this.look.canvas.style.display = "none";
+    }
+    return ok;
+  }
+
+  /** Keeps the look in step with the playing video, one draw per new frame. */
+  private runLook() {
+    if (this.lookLoop || !this.lookOn) return;
+    this.lookLoop = true;
+    const v = this.video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    const step = () => {
+      if (!this.lookOn || v.paused) {
+        this.lookLoop = false;
+        this.paintLook();
+        return;
+      }
+      if (!this.trailOn) this.paintLook();
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(step);
+      else requestAnimationFrame(step);
+    };
+    step();
   }
 
   private repaintBlur() {
@@ -302,6 +386,8 @@ class Player {
     this.gain?.disconnect();
     this.video.removeAttribute("src");
     this.video.load();
+    this.look?.destroy();
+    this.look = null;
     this.root.remove();
   }
 }

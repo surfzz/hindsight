@@ -83,6 +83,10 @@ export interface TimelineClip {
   offsetY: number;
   transition: { type: TransitionType; duration: number };
   color: ColorAdjust;
+  /** An imported LUT (look), applied before the colour sliders; empty for none. */
+  lut: string;
+  /** How much of the LUT shows, 0..1. */
+  lutStrength: number;
   /** Empty time on the timeline before this clip, in seconds. */
   gap: number;
 }
@@ -201,6 +205,10 @@ export function uid() {
   return `${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function clampUnit(v: number) {
+  return Number.isFinite(v) ? Math.min(Math.max(v, 0), 1) : 1;
+}
+
 export function normalize(raw: unknown): Doc {
   const d = (raw ?? {}) as Partial<Doc>;
   const base = emptyDoc();
@@ -222,7 +230,9 @@ export function normalize(raw: unknown): Doc {
       offsetX: c.offsetX ?? 0,
       offsetY: c.offsetY ?? 0,
       transition: c.transition ?? { type: "none", duration: 0.5 },
-      color: c.color ?? NO_COLOR,
+      color: { ...NO_COLOR, ...(c.color ?? {}) },
+      lut: typeof c.lut === "string" ? c.lut : "",
+      lutStrength: typeof c.lutStrength === "number" ? clampUnit(c.lutStrength) : 1,
       gap: Math.max(0, c.gap ?? 0),
     })),
     motionBlur: { ...NO_BLUR, ...(d.motionBlur ?? {}) },

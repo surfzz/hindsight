@@ -211,8 +211,11 @@ function Workspace() {
             ArrowRight: () => stepFrame(engine, 1, e.shiftKey ? 10 : 1),
             Home: () => engine?.seek(0),
             End: () => engine?.seek(Infinity),
-            Escape: () => s.select(null),
-            f: () => void toggleFullscreen(root.current?.querySelector<HTMLElement>("[data-preview]") ?? null),
+            Escape: () => {
+              if (document.fullscreenElement) void document.exitFullscreen();
+              else s.select(null);
+            },
+            f: () => void toggleFullscreen(root.current?.querySelector<HTMLElement>("[data-preview-shell]") ?? null),
           };
       const run = actions[key];
       if (run) {

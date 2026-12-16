@@ -213,6 +213,14 @@ fn record(args: &[String]) -> hindsight_engine::Result<()> {
                 brightness: num("--brightness", 1.0) as f32,
                 contrast: num("--contrast", 1.0) as f32,
                 saturation: num("--saturation", 1.0) as f32,
+                lut: get("--lut").map(|path| {
+                    let lut = hindsight_engine::lut::read(std::path::Path::new(&path), None)
+                        .unwrap_or_else(|e| panic!("--lut: {e}"));
+                    std::sync::Arc::new(hindsight_engine::lut::GpuLut::new(
+                        &lut.table,
+                        num("--lut-strength", 1.0) as f32,
+                    ))
+                }),
             },
         },
         audio: AudioConfig {

@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+import { layoutInfo, layoutPalette } from "./layouts";
 import type { InputTheme, Settings } from "./types";
 
 type General = Settings["general"];
@@ -141,6 +143,8 @@ const LIGHT_SHADE = 0.05;
 
 /** Matches the key the window passes to the loading screen (theme_key in window.rs). */
 function themeKey(g: General) {
+  const palette = layoutPalette(g);
+  if (palette) return `layout:${palette.id}`;
   return g.theme === "gradient" ? `gradient:${g.gradientFrom}:${g.gradientTo}:${g.gradientAngle}` : g.theme;
 }
 
@@ -161,6 +165,9 @@ export function applyTheme(g: General) {
   const root = document.documentElement;
   if (!current) window.addEventListener("resize", onResize);
   current = g;
+  // The theme is laid down first without the layout, so the colours read below are the theme's own.
+  delete root.dataset.layout;
+  delete root.dataset.layoutColors;
   root.dataset.theme = g.theme;
   root.dataset.accent = g.accent;
   if (g.theme === "gradient") {
@@ -191,6 +198,9 @@ export function applyTheme(g: General) {
     for (const name of GRADIENT_VARS) root.style.removeProperty(name);
     root.dataset.scheme = g.theme === "white" || g.theme === "pink" ? "light" : "dark";
   }
+  // The in-game input overlay and the Proof preview keep the theme's colours in every layout.
+  themeColors = readThemeColors();
+  applyLayout(g);
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     saveBoot(g);
@@ -219,8 +229,33 @@ function solid(value: string, fallback: string) {
   return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Lays the window out as Settings > Layouts says (src/layouts.css). A layout with its own colours
+ * starts from the plain dark theme and blue accent, which its colours then replace,
+ * so nothing from the user's theme or gradient shows through in between.
+ */
+function applyLayout(g: General) {
+  const root = document.documentElement;
+  const info = layoutInfo(g.layout);
+  if (info.id === "classic") return;
+  root.dataset.layout = info.id;
+  const palette = layoutPalette(g);
+  if (!palette) return;
+  root.dataset.layoutColors = "";
+  root.dataset.theme = "charcoal";
+  root.dataset.accent = "blue";
+  root.dataset.scheme = "dark";
+  for (const name of GRADIENT_VARS) root.style.removeProperty(name);
+}
+
+let themeColors: InputTheme | undefined;
+
 /** The colours the input overlay is drawn in: the theme's key surface, text and accent. */
 export function inputThemeColors(): InputTheme {
+  return themeColors ?? readThemeColors();
+}
+
+function readThemeColors(): InputTheme {
   const root = document.documentElement;
   const css = getComputedStyle(root);
   const read = (name: string) => css.getPropertyValue(name).trim();
@@ -253,6 +288,7 @@ function saveBoot(g: General) {
       "hindsight-boot",
       JSON.stringify({
         key: themeKey(g),
+        layout: root.dataset.layout,
         theme: root.dataset.theme,
         accent: root.dataset.accent,
         scheme: root.dataset.scheme,
@@ -262,4 +298,17 @@ function saveBoot(g: General) {
   } catch {
     // Storage can be full or off; the loading screen then uses the window's colour.
   }
+}
+
+/**
+ * The theme's colours for the input overlay previews, which src/layouts.css uses in place of a
+ * layout's own colours, so the previews keep showing the overlay as it is drawn in clips.
+ */
+export function pinColors(c: InputTheme) {
+  return {
+    "--pin-raised": c.surface,
+    "--pin-ink": c.ink,
+    "--pin-accent": c.accent,
+    "--pin-accent-ink": c.accentInk,
+  } as CSSProperties;
 }

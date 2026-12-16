@@ -191,10 +191,10 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
                 {
                   value: 0,
                   label: "Original",
-                  title: sourceFps ? `About ${Math.round(sourceFps)} FPS, like your clips` : "Like your clips",
+                  title: sourceFps ? `About ${Math.round(sourceFps)} fps, like your clips` : "Like your clips",
                 },
-                { value: 30, label: "30 FPS" },
-                { value: 60, label: "60 FPS" },
+                { value: 30, label: "30 fps" },
+                { value: 60, label: "60 fps" },
               ]}
             />
           </Row>
@@ -258,7 +258,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
               {w}×{h}
             </Fact>
             <Fact k="Length">{duration(length)}</Fact>
-            <Fact k="Frame rate">{estimate ? `${+estimate.fps.toFixed(2)} FPS` : "…"}</Fact>
+            <Fact k="Frame rate">{estimate ? `${+estimate.fps.toFixed(2)} fps` : "…"}</Fact>
             <Fact k="Video">{estimate ? bitrate(estimate.kbps) : "…"}</Fact>
             <Fact k="Audio">{s.format === "webm" ? "Opus 160 kbps" : "AAC 192 kbps"}</Fact>
           </dl>

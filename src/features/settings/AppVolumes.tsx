@@ -131,7 +131,7 @@ export function AppVolumes({
 function AppIcon({ app }: { app: AudioApp }) {
   if (app.icon) return <img src={app.icon} alt="" className="size-6 shrink-0" draggable={false} />;
   return (
-    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-raised text-xs font-semibold text-dim">
+    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-raised text-xs font-medium text-dim">
       {app.name.slice(0, 1).toUpperCase()}
     </span>
   );

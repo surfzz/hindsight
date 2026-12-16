@@ -1,9 +1,12 @@
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Clapperboard,
   FolderOpen,
   Maximize,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -29,6 +32,7 @@ import { useEditor } from "@/features/editor/model/store";
 import { api, media, on } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { bytes, clamp, duration, fpsLabel, fullDate, plural, resolutionLabel, timecode } from "@/lib/format";
+import { useFullscreen } from "@/lib/fullscreen";
 import { isTyping, useLatest, useSize } from "@/lib/hooks";
 import type { Clip } from "@/lib/types";
 import { changeGame, deleteClips, editClips, renameClip, setFavorite, trashLabel } from "./actions";
@@ -67,7 +71,7 @@ export function ClipViewer() {
       onOpenChange={(open) => !open && close()}
       title={clip?.name ?? "Clip"}
       bare
-      className="h-[min(820px,calc(100vh-56px))] max-h-none w-[min(1320px,calc(100vw-56px))] flex-row"
+      className="h-[calc(100vh-48px)] max-h-none w-[calc(100vw-48px)] flex-row"
     >
       {clip && (
         <Player
@@ -195,12 +199,14 @@ function Player({
   };
 
   const zoom = useZoom(stage, video);
-  const keys = useLatest({ toggle, seek, range, onPrevious, onNext, startReading, zoom });
+  const fs = useFullscreen(stage, playing);
+  const keys = useLatest({ toggle, seek, range, onPrevious, onNext, startReading, zoom, fs });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e)) return;
       const k = keys.current;
       const t = pending.current ?? video.current?.currentTime ?? position.value;
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       const act: Record<string, () => void> = {
         " ": k.toggle,
         k: k.toggle,
@@ -210,7 +216,7 @@ function Player({
         ArrowRight: () => k.seek(t + (e.shiftKey ? 5 : 1)),
         i: () => setRange(([, b]) => [Math.min(t, b - 0.1), b]),
         o: () => setRange(([a]) => [a, Math.max(t, a + 0.1)]),
-        f: () => void stage.current?.requestFullscreen(),
+        f: () => void k.fs.toggle(),
         t: () => k.startReading(),
         "0": () => k.zoom.reset(),
         "=": () => k.zoom.zoomCenter(1.25),
@@ -219,10 +225,13 @@ function Player({
         PageUp: () => k.onPrevious?.(),
         PageDown: () => k.onNext?.(),
       };
-      const fn = act[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+      const fn = act[key];
       if (fn && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         fn();
+        if (k.fs.full && [" ", "k", ",", ".", "ArrowLeft", "ArrowRight"].includes(key)) {
+          k.fs.showControls();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -335,15 +344,27 @@ function Player({
         <div
           ref={stage}
           className="group relative min-h-0 flex-1 overflow-hidden bg-black"
-          style={{ cursor: zoom.scale > 1 ? (zoom.dragging ? "grabbing" : "grab") : undefined }}
-          {...zoom.handlers}
+          style={{
+            cursor:
+              fs.full && !fs.visible && zoom.scale === 1
+                ? "none"
+                : zoom.scale > 1
+                  ? zoom.dragging
+                    ? "grabbing"
+                    : "grab"
+                  : undefined,
+          }}
+          onPointerDown={zoom.handlers.onPointerDown}
+          onPointerMove={(e) => {
+            zoom.handlers.onPointerMove(e);
+            if (fs.full) fs.showControls();
+          }}
+          onPointerUp={zoom.handlers.onPointerUp}
           onClick={() => {
+            if (fs.full) fs.showControls();
             if (!zoom.wasDrag()) toggle();
           }}
-          onDoubleClick={() => {
-            if (document.fullscreenElement) void document.exitFullscreen();
-            else void stage.current?.requestFullscreen();
-          }}
+          onDoubleClick={() => void fs.toggle()}
         >
           {src && (
             <video
@@ -415,8 +436,31 @@ function Player({
               </button>
             </div>
           )}
-          {onPrevious && <Arrow side="left" onClick={onPrevious} />}
-          {onNext && <Arrow side="right" onClick={onNext} />}
+          {onPrevious && (!fs.full || fs.visible) && <Arrow side="left" onClick={onPrevious} />}
+          {onNext && (!fs.full || fs.visible) && <Arrow side="right" onClick={onNext} />}
+          {fs.full && (
+            <FullscreenControls
+              visible={fs.visible}
+              playing={playing}
+              duration={full}
+              position={position}
+              range={range}
+              rate={rate}
+              volume={volume}
+              muted={muted}
+              onToggle={toggle}
+              onSeek={seek}
+              onStep={(delta) => seek((pending.current ?? video.current?.currentTime ?? position.value) + delta)}
+              onRate={setRate}
+              onVolume={(v) => {
+                setVolume(v);
+                setMuted(false);
+              }}
+              onMute={() => setMuted(!muted)}
+              onExit={() => void fs.toggle()}
+              onHovering={fs.setHovering}
+            />
+          )}
         </div>
 
         <div className="bg-panel px-4 pt-3 pb-3.5">
@@ -486,7 +530,7 @@ function Player({
             <IconButton
               label="Fullscreen"
               shortcut="F"
-              onClick={() => void stage.current?.requestFullscreen()}
+              onClick={() => void fs.toggle()}
             >
               <Maximize />
             </IconButton>
@@ -804,6 +848,172 @@ function Handle({
       style={{ left }}
     >
       <span className="h-4 w-0.5 rounded-full bg-accent-ink/80" />
+    </div>
+  );
+}
+
+function FullscreenControls({
+  visible,
+  playing,
+  duration: full,
+  position,
+  range,
+  rate,
+  volume,
+  muted,
+  onToggle,
+  onSeek,
+  onStep,
+  onRate,
+  onVolume,
+  onMute,
+  onExit,
+  onHovering,
+}: {
+  visible: boolean;
+  playing: boolean;
+  duration: number;
+  position: Position;
+  range: [number, number];
+  rate: number;
+  volume: number;
+  muted: boolean;
+  onToggle: () => void;
+  onSeek: (t: number) => void;
+  onStep: (delta: number) => void;
+  onRate: (r: number) => void;
+  onVolume: (v: number) => void;
+  onMute: () => void;
+  onExit: () => void;
+  onHovering: (h: boolean) => void;
+}) {
+  return (
+    <div
+      data-fullscreen-controls
+      className={cn(
+        "absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-6 pt-12 pb-5 text-white transition-opacity duration-200",
+        visible ? "opacity-100" : "pointer-events-none opacity-0",
+      )}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerEnter={() => onHovering(true)}
+      onPointerLeave={() => onHovering(false)}
+    >
+      <FullscreenSeekBar duration={full} position={position} range={range} onSeek={onSeek} />
+      <div className="mt-3 flex items-center gap-1.5">
+        <IconButton label="Rewind 5s" onClick={() => onStep(-5)}>
+          <ChevronsLeft />
+        </IconButton>
+        <IconButton label={playing ? "Pause" : "Play"} shortcut="Space" variant="secondary" onClick={onToggle}>
+          {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+        </IconButton>
+        <IconButton label="Forward 5s" onClick={() => onStep(5)}>
+          <ChevronsRight />
+        </IconButton>
+        <span className="num ml-2 shrink-0 text-sm whitespace-nowrap">
+          <Timecode position={position} />
+          <span className="text-white/60"> / {timecode(full)}</span>
+        </span>
+        <div className="flex-1" />
+        <Segmented
+          label="Speed"
+          size="sm"
+          value={rate}
+          onChange={onRate}
+          options={[0.25, 0.5, 1, 1.25, 1.5, 2].map((v) => ({ value: v, label: `${v}×` }))}
+        />
+        <IconButton label={muted ? "Unmute" : "Mute"} className="ml-2" onClick={onMute}>
+          {muted || volume === 0 ? <VolumeX /> : <Volume2 />}
+        </IconButton>
+        <Slider
+          label="Volume"
+          className="w-24"
+          min={0}
+          max={1}
+          step={0.01}
+          value={muted ? 0 : volume}
+          onChange={onVolume}
+        />
+        <IconButton label="Exit fullscreen" shortcut="F" className="ml-1" onClick={onExit}>
+          <Minimize2 />
+        </IconButton>
+      </div>
+    </div>
+  );
+}
+
+function FullscreenSeekBar({
+  duration: full,
+  position,
+  range,
+  onSeek,
+}: {
+  duration: number;
+  position: Position;
+  range: [number, number];
+  onSeek: (t: number) => void;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  const fill = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLDivElement>(null);
+
+  const show = useCallback(
+    (t: number) => {
+      const pct = clamp(t / Math.max(full, 0.001), 0, 1) * 100;
+      if (fill.current) fill.current.style.width = `${pct}%`;
+      if (thumb.current) thumb.current.style.left = `${pct}%`;
+    },
+    [full],
+  );
+  usePosition(position, show);
+
+  const seekAt = (e: PointerEvent<HTMLDivElement> | globalThis.PointerEvent) => {
+    const r = bar.current!.getBoundingClientRect();
+    onSeek(clamp((e.clientX - r.left) / r.width, 0, 1) * full);
+  };
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    seekAt(e);
+    const move = (ev: globalThis.PointerEvent) => seekAt(ev);
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+
+  const pct = (t: number) => `${clamp(t / Math.max(full, 0.001), 0, 1) * 100}%`;
+  return (
+    <div
+      ref={bar}
+      role="slider"
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={full}
+      aria-valuenow={position.value}
+      data-fullscreen-seek
+      onPointerDown={onPointerDown}
+      className="group/seek relative flex h-5 cursor-pointer touch-none items-center"
+    >
+      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] group-hover/seek:h-2">
+        <div
+          className="absolute inset-y-0 bg-white/20"
+          style={{ left: pct(range[0]), right: `calc(100% - ${pct(range[1])})` }}
+        />
+        <div ref={fill} className="accent-fill absolute inset-y-0 left-0 rounded-full" />
+      </div>
+      <div
+        ref={thumb}
+        className="pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 rounded-full bg-white shadow shadow-black/60 transition-transform group-hover/seek:scale-115"
+      />
     </div>
   );
 }

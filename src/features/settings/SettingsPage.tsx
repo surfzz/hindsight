@@ -1,4 +1,16 @@
-import { Gauge, HardDrive, Info, Keyboard, Mic, MousePointerClick, Music2, SlidersHorizontal, Video } from "lucide-react";
+import {
+  Gauge,
+  Hand,
+  HardDrive,
+  Info,
+  Keyboard,
+  LayoutDashboard,
+  Mic,
+  MousePointerClick,
+  Music2,
+  SlidersHorizontal,
+  Video,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { useApp } from "@/app/store";
 import { cn } from "@/lib/cn";
@@ -7,17 +19,21 @@ import { AudioTab } from "./AudioTab";
 import { GeneralTab } from "./GeneralTab";
 import { HotkeysTab } from "./HotkeysTab";
 import { InputOverlayTab } from "./InputOverlayTab";
+import { LayoutsTab } from "./LayoutsTab";
 import { NowPlayingTab } from "./NowPlayingTab";
 import { PerformanceTab } from "./PerformanceTab";
+import { ProofTab } from "./ProofTab";
 import { RecordingTab } from "./RecordingTab";
 import { StorageTab } from "./StorageTab";
 
 const tabs: { id: string; label: string; icon: ReactNode; view: () => ReactNode }[] = [
   { id: "general", label: "General", icon: <SlidersHorizontal />, view: () => <GeneralTab /> },
+  { id: "layouts", label: "Layouts", icon: <LayoutDashboard />, view: () => <LayoutsTab /> },
   { id: "recording", label: "Recording", icon: <Video />, view: () => <RecordingTab /> },
   { id: "audio", label: "Audio", icon: <Mic />, view: () => <AudioTab /> },
   { id: "now-playing", label: "Now playing", icon: <Music2 />, view: () => <NowPlayingTab /> },
   { id: "input-overlay", label: "Input overlay", icon: <MousePointerClick />, view: () => <InputOverlayTab /> },
+  { id: "proof", label: "Proof mode", icon: <Hand />, view: () => <ProofTab /> },
   { id: "hotkeys", label: "Hotkeys", icon: <Keyboard />, view: () => <HotkeysTab /> },
   { id: "storage", label: "Storage", icon: <HardDrive />, view: () => <StorageTab /> },
   { id: "performance", label: "Performance", icon: <Gauge />, view: () => <PerformanceTab /> },
@@ -49,7 +65,7 @@ export function SettingsPage() {
           </button>
         ))}
       </nav>
-      <div key={current.id} className="flex min-w-0 flex-1 animate-fade overflow-y-auto px-9 pt-2 pb-6 [scrollbar-gutter:stable]">
+      <div key={current.id} className="flex min-w-0 flex-1 animate-page overflow-y-auto px-9 pt-2 pb-6 [scrollbar-gutter:stable]">
         {/* The spare room is split so the column sits in the middle of the window, not of
             the space beside the menu; the right spacer gives way first when room runs out. */}
         <div className="flex-[1_1_0]" />

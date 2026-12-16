@@ -300,6 +300,8 @@ export const useEditor = create<EditorStore>((set, get) => {
             offsetY: 0,
             transition: { type: "none", duration: 0.5 },
             color: NO_COLOR,
+            lut: "",
+            lutStrength: 1,
             gap: 0,
           };
         });

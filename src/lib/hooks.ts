@@ -96,3 +96,35 @@ export function isTyping(e: KeyboardEvent) {
   }
   return false;
 }
+
+/** A number that glides to each new value over a short time, like a tape counter, then stops.
+ * It runs once per change (no loop), and jumps straight to the value when motion is reduced or
+ * the window is in the background, so it costs nothing while a game is played. */
+export function useTween(value: number, { ms = 360, from }: { ms?: number; from?: number } = {}) {
+  const [shown, setShown] = useState(from ?? value);
+  const current = useRef(from ?? value);
+  useEffect(() => {
+    const start = current.current;
+    const still =
+      start === value ||
+      !Number.isFinite(start) ||
+      document.documentElement.hasAttribute("data-idle") ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (still) {
+      current.current = value;
+      setShown(value);
+      return;
+    }
+    const began = performance.now();
+    let frame = requestAnimationFrame(function step(now) {
+      const t = Math.min(1, (now - began) / ms);
+      // Ease out (cubic), so the count settles softly on the new value.
+      const v = start + (value - start) * (1 - (1 - t) ** 3);
+      current.current = v;
+      setShown(v);
+      if (t < 1) frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [value, ms]);
+  return shown;
+}

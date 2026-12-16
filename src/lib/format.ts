@@ -69,7 +69,7 @@ export function resolutionLabel(width: number, height: number) {
 
 export function fpsLabel(fps: number) {
   if (!fps) return "";
-  return Math.abs(fps - Math.round(fps)) < 0.05 ? `${Math.round(fps)} FPS` : `${fps.toFixed(2)} FPS`;
+  return Math.abs(fps - Math.round(fps)) < 0.05 ? `${Math.round(fps)} fps` : `${fps.toFixed(2)} fps`;
 }
 
 export function plural(n: number, one: string, many = `${one}s`) {
@@ -85,7 +85,7 @@ export function clamp(v: number, min: number, max: number) {
 }
 
 export function versionLabel(version: string | null | undefined) {
-  return version ? `BETA ${version}` : "";
+  return version ? `${version} beta` : "";
 }
 
 /** A hotkey as people read it: "Alt+F8", "Caps Lock" (stored as "CapsLock"). */

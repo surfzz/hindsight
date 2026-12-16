@@ -31,6 +31,12 @@ export function Dialog({
         <RDialog.Overlay className="fixed inset-0 z-50 animate-fade bg-black/65" />
         <RDialog.Content
           aria-describedby={undefined}
+          onEscapeKeyDown={(e) => {
+            if (document.fullscreenElement) {
+              e.preventDefault();
+              void document.exitFullscreen();
+            }
+          }}
           onOpenAutoFocus={(e) => {
             const box = e.currentTarget as HTMLElement;
             if (box.querySelector("input, textarea")) return;

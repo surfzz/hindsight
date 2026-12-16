@@ -1,5 +1,6 @@
 use crate::d3d::D3d;
 use crate::error::{EngineError, Result, WinContext};
+use crate::lut::GpuLut;
 use serde::{Deserialize, Serialize};
 use windows::core::{s, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -14,16 +15,22 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COMPARISON_NEVER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RENDER_TARGET_BLEND_DESC,
     D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE3D_DESC, D3D11_USAGE_IMMUTABLE, ID3D11Texture3D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_SAMPLE_DESC,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Grade {
     pub brightness: f32,
     pub contrast: f32,
     pub saturation: f32,
+    /// A LUT look, at its strength, applied before brightness, contrast and saturation.
+    #[serde(skip)]
+    pub lut: Option<Arc<GpuLut>>,
 }
 
 impl Default for Grade {
@@ -32,6 +39,7 @@ impl Default for Grade {
             brightness: 1.0,
             contrast: 1.0,
             saturation: 1.0,
+            lut: None,
         }
     }
 }
@@ -39,7 +47,7 @@ impl Default for Grade {
 impl Grade {
     pub fn is_neutral(&self) -> bool {
         let near = |v: f32| (v - 1.0).abs() < 0.005;
-        near(self.brightness) && near(self.contrast) && near(self.saturation)
+        near(self.brightness) && near(self.contrast) && near(self.saturation) && self.lut.is_none()
     }
 
     pub fn clamped(&self) -> Self {
@@ -47,6 +55,7 @@ impl Grade {
             brightness: self.brightness.clamp(0.0, 2.0),
             contrast: self.contrast.clamp(0.0, 2.0),
             saturation: self.saturation.clamp(0.0, 3.0),
+            lut: self.lut.clone(),
         }
     }
 
@@ -118,19 +127,28 @@ impl Overlay {
 }
 
 const SHADER: &str = r#"
-cbuffer G : register(b0) { float brightness; float contrast; float saturation; float pad; };
+cbuffer G : register(b0) { float brightness; float contrast; float saturation; float points; };
 Texture2D<float4> src : register(t0);
+Texture3D<float4> look : register(t2);
+SamplerState blend : register(s1);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
-float4 ps(float4 p : SV_Position) : SV_Target {
-    float3 c = src.Load(int3(p.xy, 0)).rgb;
+float3 adjust(float3 c) {
     c = saturate(c * brightness);
     c = saturate((c - 0.5) * contrast + 0.5);
     float luma = dot(c, float3(0.213, 0.715, 0.072));
-    c = saturate(luma + (c - luma) * saturation);
-    return float4(c, 1);
+    return saturate(luma + (c - luma) * saturation);
+}
+float4 ps(float4 p : SV_Position) : SV_Target {
+    return float4(adjust(src.Load(int3(p.xy, 0)).rgb), 1);
+}
+// The LUT first, sampled between its points so each colour lands on the right one.
+float4 psl(float4 p : SV_Position) : SV_Target {
+    float3 c = src.Load(int3(p.xy, 0)).rgb;
+    c = look.SampleLevel(blend, c * ((points - 1) / points) + 0.5 / points, 0).rgb;
+    return float4(adjust(c), 1);
 }
 cbuffer Q : register(b1) { float4 rect; float alpha; float3 qpad; };
 Texture2D<float4> img : register(t1);
@@ -202,6 +220,15 @@ pub struct Grader {
     inputs: Vec<Input>,
     last: Option<Grade>,
     stamp: Option<Stamp>,
+    look: Option<Look>,
+    look_warned: bool,
+}
+
+/// The LUT on the GPU: its shader, the sampler that blends between points, and the table.
+struct Look {
+    ps: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    table: Option<(u64, ID3D11ShaderResourceView)>,
 }
 
 struct Stamp {
@@ -257,6 +284,8 @@ impl Grader {
                 inputs: Vec::new(),
                 last: None,
                 stamp: None,
+                look: None,
+                look_warned: false,
             })
         }
     }
@@ -312,6 +341,60 @@ impl Grader {
 
     pub fn forget_inputs(&mut self) {
         self.inputs.clear();
+    }
+
+    /// The LUT shader, compiled the first time a LUT is used, and `lut` uploaded when it is new.
+    fn look(&mut self, lut: &GpuLut) -> Result<(ID3D11PixelShader, ID3D11SamplerState, ID3D11ShaderResourceView)> {
+        let device = self.d3d.device.clone();
+        if self.look.is_none() {
+            let psb = compile(s!("psl"), s!("ps_4_0"))?;
+            let (mut ps, mut sampler) = (None, None);
+            unsafe {
+                device.CreatePixelShader(&psb, None, Some(&mut ps)).ctx("Create LUT shader")?;
+                let sd = D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    ComparisonFunc: D3D11_COMPARISON_NEVER,
+                    ..Default::default()
+                };
+                device.CreateSamplerState(&sd, Some(&mut sampler)).ctx("Create LUT sampler")?;
+            }
+            let none = || EngineError::other("LUT setup failed");
+            self.look = Some(Look { ps: ps.ok_or_else(none)?, sampler: sampler.ok_or_else(none)?, table: None });
+        }
+        let look = self.look.as_mut().ok_or_else(|| EngineError::other("no LUT setup"))?;
+        let n = lut.size;
+        if look.table.as_ref().is_none_or(|(v, _)| *v != lut.version) {
+            if n < 2 || lut.texels.len() != (n * n * n * 4) as usize {
+                return Err(EngineError::other("LUT: the table has the wrong size"));
+            }
+            let desc = D3D11_TEXTURE3D_DESC {
+                Width: n,
+                Height: n,
+                Depth: n,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R16G16B16A16_UNORM,
+                Usage: D3D11_USAGE_IMMUTABLE,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            };
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: lut.texels.as_ptr() as _,
+                SysMemPitch: n * 8,
+                SysMemSlicePitch: n * n * 8,
+            };
+            let (mut tex, mut view) = (None, None);
+            unsafe {
+                device.CreateTexture3D(&desc, Some(&data), Some(&mut tex)).ctx("Create LUT texture")?;
+                let tex: ID3D11Texture3D = tex.ok_or_else(|| EngineError::other("no LUT texture"))?;
+                device.CreateShaderResourceView(&tex, None, Some(&mut view)).ctx("Create LUT view")?;
+            }
+            look.table = Some((lut.version, view.ok_or_else(|| EngineError::other("no LUT view"))?));
+        }
+        let view = look.table.as_ref().map(|(_, v)| v.clone()).ok_or_else(|| EngineError::other("no LUT view"))?;
+        Ok((look.ps.clone(), look.sampler.clone(), view))
     }
 
     fn stamp(&mut self) -> Result<()> {
@@ -458,10 +541,25 @@ impl Grader {
             self.target = Some(Target { size, texture, view });
         }
         let g = grade.clamped();
+        // A LUT that cannot be set up is left out; brightness, contrast and the overlays go on.
+        let look = match g.lut.as_deref() {
+            Some(lut) => match self.look(lut) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    if !self.look_warned {
+                        log::warn!("capture: the LUT look is left out: {e}");
+                        self.look_warned = true;
+                    }
+                    None
+                }
+            },
+            None => None,
+        };
         let ctx = &self.d3d.context;
         unsafe {
-            if self.last != Some(g) {
-                let data = [g.brightness, g.contrast, g.saturation, 0.0];
+            if self.last.as_ref() != Some(&g) {
+                let points = g.lut.as_ref().map_or(0.0, |l| l.size as f32);
+                let data = [g.brightness, g.contrast, g.saturation, points];
                 ctx.UpdateSubresource(&self.constants, 0, None, data.as_ptr() as _, 0, 0);
                 self.last = Some(g);
             }
@@ -478,11 +576,21 @@ impl Grader {
             ctx.IASetInputLayout(None);
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
-            ctx.PSSetShader(&self.ps, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(input)]));
+            match &look {
+                Some((ps, sampler, table)) => {
+                    ctx.PSSetShader(ps, None);
+                    ctx.PSSetShaderResources(2, Some(&[Some(table.clone())]));
+                    ctx.PSSetSamplers(1, Some(&[Some(sampler.clone())]));
+                }
+                None => ctx.PSSetShader(&self.ps, None),
+            }
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&[None]));
+            if look.is_some() {
+                ctx.PSSetShaderResources(2, Some(&[None]));
+            }
         }
         let texture = self
             .target
@@ -564,9 +672,125 @@ mod tests {
         assert_ne!(a.key(), c.key());
     }
 
+    /// A device on the first graphics card, and a BGRA frame filled with `pixels` (w × h).
+    fn gpu_frame(pixels: &[[u8; 4]], w: u32, h: u32) -> Option<(D3d, ID3D11Texture2D)> {
+        use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+        let (adapter, _) = crate::d3d::adapters().ok()?.into_iter().next()?;
+        let d3d = D3d::new(&adapter, 0).ok()?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr() as _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+        let mut tex = None;
+        unsafe { d3d.device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)) }.ok()?;
+        Some((d3d, tex?))
+    }
+
+    fn read_back(d3d: &D3d, tex: &ID3D11Texture2D) -> Vec<[u8; 4]> {
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING};
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MiscFlags = 0;
+        let mut staging = None;
+        unsafe { d3d.device.CreateTexture2D(&desc, None, Some(&mut staging)) }.unwrap();
+        let staging = staging.unwrap();
+        let mut out = Vec::new();
+        unsafe {
+            d3d.context.CopyResource(&staging, tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            d3d.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            for y in 0..desc.Height as usize {
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), desc.Width as usize * 4);
+                out.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
+            }
+            d3d.context.Unmap(&staging, 0);
+        }
+        out
+    }
+
+    /// Real frames through the real shader: a red/blue swap and a half-strength inversion come
+    /// out as the table says, within one step of 8-bit rounding.
+    #[test]
+    fn a_lut_changes_captured_frames_on_the_gpu_as_the_table_says() {
+        use crate::lut::{GpuLut, Table};
+        // BGRA: orange, a skin tone, dark teal, mid grey.
+        let rgb: [[u8; 3]; 4] = [[230, 120, 20], [224, 172, 150], [10, 70, 80], [128, 128, 128]];
+        let pixels: Vec<[u8; 4]> = rgb.iter().map(|c| [c[2], c[1], c[0], 255]).collect();
+        let Some((d3d, frame)) = gpu_frame(&pixels, 4, 1) else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let mut grader = Grader::new(&d3d).unwrap();
+        let swap = Table { size: 17, data: Table::identity(17).data.iter().map(|c| [c[2], c[1], c[0]]).collect() };
+        let invert = Table { size: 33, data: Table::identity(33).data.iter().map(|c| c.map(|v| 1.0 - v)).collect() };
+        for (table, strength) in [(&swap, 1.0f32), (&invert, 0.5), (&invert, 1.0)] {
+            let grade = Grade { lut: Some(Arc::new(GpuLut::new(table, strength))), ..Grade::default() };
+            let out = grader.apply(&frame, (4, 1), None, grade, &[]).unwrap();
+            let got = read_back(&d3d, &out);
+            for (i, c) in rgb.iter().enumerate() {
+                let want = table.mixed(strength).sample(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round());
+                let have = [got[i][2], got[i][1], got[i][0]].map(f32::from);
+                assert!((0..3).all(|k| (want[k] - have[k]).abs() <= 1.0), "{c:?} at {strength}: want {want:?}, got {have:?}");
+            }
+        }
+        // Without a LUT the same grader draws the plain shader again.
+        let out = grader.apply(&frame, (4, 1), None, Grade::default(), &[]).unwrap();
+        assert_eq!(read_back(&d3d, &out), pixels);
+    }
+
+    /// How long the colour pass takes on this graphics card at 1440p, with and without a LUT.
+    /// Run with `cargo test -p hindsight-engine --release lut_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn lut_cost_on_this_gpu() {
+        use crate::lut::{GpuLut, Table};
+        let (w, h) = (2560u32, 1440u32);
+        let pixels: Vec<[u8; 4]> = (0..w * h).map(|i| [(i % 251) as u8, (i / w % 241) as u8, (i % 239) as u8, 255]).collect();
+        let Some((d3d, frame)) = gpu_frame(&pixels, w, h) else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let mut grader = Grader::new(&d3d).unwrap();
+        let table = Table { size: 33, data: Table::identity(33).data.iter().map(|c| [c[0].powf(0.9), c[1], c[2] * 0.95]).collect() };
+        let lut = Arc::new(GpuLut::new(&table, 0.8));
+        let plain = Grade { brightness: 1.05, contrast: 1.1, saturation: 1.2, lut: None };
+        let with = Grade { lut: Some(lut), ..plain.clone() };
+        let time = |grader: &mut Grader, g: &Grade| {
+            let mut out = grader.apply(&frame, (w, h), None, g.clone(), &[]).unwrap();
+            let _ = read_back(&d3d, &out);
+            let runs = 600;
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                out = grader.apply(&frame, (w, h), None, g.clone(), &[]).unwrap();
+            }
+            let _ = read_back(&d3d, &out);
+            start.elapsed().as_secs_f64() * 1000.0 / runs as f64
+        };
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for _ in 0..3 {
+            a.push(time(&mut grader, &plain));
+            b.push(time(&mut grader, &with));
+        }
+        let best = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
+        println!("gpu: {}", d3d.info.name);
+        println!("colour pass at {w}x{h}: {:.3} ms without LUT, {:.3} ms with LUT", best(&a), best(&b));
+    }
+
     #[test]
     fn brightness_and_contrast_follow_css() {
-        let g = Grade { brightness: 1.5, contrast: 2.0, saturation: 1.0 };
+        let g = Grade { brightness: 1.5, contrast: 2.0, saturation: 1.0, lut: None };
         let [r, _, _] = g.apply([0.4, 0.4, 0.4]);
         assert!((r - 0.7).abs() < 1e-5, "{r}");
     }

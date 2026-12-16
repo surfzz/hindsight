@@ -153,12 +153,28 @@ pub struct TimelineClip {
     pub transition: Transition,
     #[serde(default)]
     pub color: ColorAdjust,
+    /// An imported LUT (look) applied before the colour sliders: its id in the app's LUT
+    /// folder, empty for none. Older projects have none.
+    #[serde(default)]
+    pub lut: String,
+    /// How much of the LUT shows, 0..=1.
+    #[serde(default = "one")]
+    pub lut_strength: f64,
+    /// The `.cube` file the export reads, with the strength already blended in. Filled in
+    /// just before an export; never saved.
+    #[serde(skip)]
+    pub lut_file: Option<String>,
     /// Empty time on the timeline before this clip, in seconds.
     #[serde(default)]
     pub gap: f64,
 }
 
 impl TimelineClip {
+    /// Whether a LUT is picked and shows at all.
+    pub fn has_lut(&self) -> bool {
+        !self.lut.trim().is_empty() && self.lut_strength > 0.001
+    }
+
     pub fn gap(&self) -> f64 {
         if self.gap > 0.0005 {
             self.gap
@@ -421,6 +437,23 @@ mod tests {
         assert!((doc.duration() - 5.0).abs() < 1e-9);
         // A square picture a quarter of a 1920 wide frame, centred.
         assert_eq!(p.rect(1920, 1080), (720, 300, 480, 480));
+    }
+
+    #[test]
+    fn clips_from_before_luts_load_with_no_look() {
+        let doc: ProjectDoc = serde_json::from_str(
+            r#"{"clips":[{"id":"a","path":"x.mp4","in":0,"out":2,"color":{"brightness":1.2,"contrast":1,"saturation":0.5}}]}"#,
+        )
+        .unwrap();
+        let c = &doc.clips[0];
+        assert_eq!((c.color.brightness, c.color.saturation, c.lut.as_str(), c.lut_strength), (1.2, 0.5, "", 1.0));
+        assert!(!c.has_lut());
+        let doc: ProjectDoc = serde_json::from_str(
+            r#"{"clips":[{"id":"a","path":"x.mp4","in":0,"out":2,"lut":"teal","lutStrength":0.5}]}"#,
+        )
+        .unwrap();
+        let c = &doc.clips[0];
+        assert!(c.has_lut() && c.color.is_neutral() && c.lut_strength == 0.5 && c.lut_file.is_none());
     }
 
     #[test]

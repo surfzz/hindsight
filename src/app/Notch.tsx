@@ -102,6 +102,7 @@ function Actions() {
   return (
     <div className="flex items-center gap-0.5">
       <Round
+        data-l="save"
         label={`Save last ${status.replaySeconds} s`}
         disabled={status.buffered < 0.5 && status.state !== "buffering" && status.state !== "recording"}
         onClick={() => void api.saveReplay()}
@@ -111,6 +112,7 @@ function Actions() {
       {rec ? (
         <>
           <Round
+            data-l={rec.paused ? "resume" : "pause"}
             label={rec.paused ? "Resume" : "Pause"}
             onClick={() => void attempt("Could not pause", api.togglePause)}
           >
@@ -119,6 +121,7 @@ function Actions() {
           <button
             type="button"
             aria-label="Stop recording"
+            data-l="stop"
             onClick={() => void attempt("Could not stop recording", api.stopRecording)}
             className="flex h-8 items-center gap-2 rounded-full bg-rec px-3 text-sm font-medium text-white hover:brightness-110"
           >
@@ -128,6 +131,7 @@ function Actions() {
         </>
       ) : (
         <Round
+          data-l="rec"
           label="Start recording"
           className="text-chrome-rec hover:text-chrome-rec"
           onClick={() => void attempt("Could not start recording", api.startRecording)}
@@ -145,7 +149,9 @@ function Round({
   disabled,
   onClick,
   children,
+  "data-l": hook,
 }: {
+  "data-l"?: string;
   label: string;
   className?: string;
   disabled?: boolean;
@@ -157,6 +163,7 @@ function Round({
       label={label}
       side="bottom"
       disabled={disabled}
+      data-l={hook}
       className={cn("rounded-full text-chrome-dim hover:bg-tint/9", className)}
       onClick={onClick}
     >

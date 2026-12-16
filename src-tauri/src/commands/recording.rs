@@ -1,6 +1,6 @@
 use super::{blocking, CommandResult};
 use crate::controller::{LiveStats, Status};
-use crate::hotkeys::{self, HotkeyProblem};
+use crate::hotkeys::{self, HotkeyProblem, SkippedHotkey};
 use crate::state::AppState;
 use hindsight_engine::audio::{self, AudioDevice};
 use hindsight_engine::encode::{video, EncoderInfo};
@@ -183,6 +183,11 @@ pub fn listen_for_hotkey(app: tauri::AppHandle, on: bool) {
 #[tauri::command]
 pub fn hotkey_problems() -> Vec<HotkeyProblem> {
     hotkeys::problems()
+}
+
+#[tauri::command]
+pub fn skipped_hotkey() -> Option<SkippedHotkey> {
+    hotkeys::skipped()
 }
 
 #[cfg(test)]

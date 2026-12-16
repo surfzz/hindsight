@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from "react";
 import { useApp } from "@/app/store";
 import { isTyping, useSize } from "@/lib/hooks";
+import { layoutMetrics } from "@/lib/layouts";
 import type { Clip } from "@/lib/types";
 import { ClipCard } from "./ClipCard";
 
@@ -9,10 +10,8 @@ const GAP = 14;
 /** The narrowest a card gets at each thumbnail size. */
 export const CARD_WIDTH = { small: 168, medium: 222, large: 320 } as const;
 export type CardSize = keyof typeof CARD_WIDTH;
-/** The card's border and inner padding around the thumbnail, per side. */
-const INSET = 7;
-/** Height of the text under the thumbnail, plus the bottom padding and border. */
-const CAPTION = 76;
+// The card's border and inner padding around the thumbnail (per side), and the height of the text
+// under it plus the bottom padding and border, come from the layout (layoutMetrics).
 /** A group heading, with the room above it. */
 const HEADING = 46;
 /** Bottom room while the floating selection bar shows: its offset and height, plus 16px. */
@@ -48,6 +47,7 @@ export function ClipGrid({
   const [outer, size] = useSize<HTMLDivElement>();
   const scroller = useRef<HTMLDivElement>(null);
   const inner = Math.max(0, size.width - padding * 2 - 11);
+  const { inset: INSET, caption: CAPTION } = layoutMetrics(useApp((s) => s.settings?.general.layout));
   const min = CARD_WIDTH[cardSize];
   const columns = Math.max(1, Math.floor((inner + GAP) / (min + GAP)));
   const width = (inner - GAP * (columns - 1)) / columns;

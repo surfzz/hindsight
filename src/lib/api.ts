@@ -23,6 +23,7 @@ export const api = {
   suspendHotkeys: (on: boolean) => invoke<void>("suspend_hotkeys", { on }),
   listenForHotkey: (on: boolean) => invoke<void>("listen_for_hotkey", { on }),
   hotkeyProblems: () => invoke<T.HotkeyProblem[]>("hotkey_problems"),
+  skippedHotkey: () => invoke<T.SkippedHotkey | null>("skipped_hotkey"),
 
   clips: (filter: T.ClipFilter) => invoke<T.Clip[]>("list_clips", { filter }),
   clip: (id: number) => invoke<T.Clip | null>("get_clip", { id }),
@@ -75,6 +76,11 @@ export const api = {
   prepareMedia: (path: string) =>
     invoke<T.PreparedMedia>("prepare_media", { path, hevc: canPlayHevc() }),
   registerPicture: (path: string) => invoke<string>("register_picture", { path }),
+  luts: () => invoke<T.LutInfo[]>("lut_list"),
+  importLut: (path: string) => invoke<T.LutInfo>("lut_import", { path }),
+  renameLut: (id: string, name: string) => invoke<T.LutInfo>("lut_rename", { id, name }),
+  removeLut: (id: string) => invoke<void>("lut_remove", { id }),
+  lutTable: (id: string) => invoke<ArrayBuffer>("lut_table", { id }),
   estimateExport: (doc: unknown, settings: T.ExportSettings) =>
     invoke<T.ExportEstimate>("estimate_export", { doc, settings }),
   startExport: (request: {
@@ -118,6 +124,7 @@ export interface Events {
   "settings-changed": T.Settings;
   "hotkey-problems": T.HotkeyProblem[];
   "hotkey-combo": string;
+  "hotkey-skipped": T.SkippedHotkey;
   "shrink-progress": T.ShrinkProgress;
   hotkey: T.HotkeyAction;
   notice: T.Notice;

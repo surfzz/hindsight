@@ -6,6 +6,7 @@ import {
   Film,
   Import,
   Maximize,
+  Minimize2,
   Pause,
   Play,
   Volume2,
@@ -17,6 +18,7 @@ import { Segmented, Select, Slider } from "@/components/ui/form";
 import { EmptyState, Spinner } from "@/components/ui/misc";
 import { cn } from "@/lib/cn";
 import { clamp, timecode } from "@/lib/format";
+import { toggleFullscreen, useFullscreen } from "@/lib/fullscreen";
 import { useSize } from "@/lib/hooks";
 import { importToTimeline } from "../model/add";
 import { activeIndex, aspectRatio, fadeLevel, layout } from "../model/layout";
@@ -34,7 +36,9 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
   const media = useEditor((s) => s.media);
   const select = useEditor((s) => s.select);
   const buffering = usePlayback((s) => s.buffering);
-  const [full, setFull] = useState(false);
+  const playing = usePlayback((s) => s.playing);
+  const fs = useFullscreen(shell, playing);
+  const full = fs.full;
   const [guides, setGuides] = useState<Guides | null>(null);
   const ratio = aspectRatio(doc.aspect);
 
@@ -55,10 +59,15 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
   }, [doc, media, engineRef]);
 
   useEffect(() => {
-    const onChange = () => setFull(document.fullscreenElement === shell.current);
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ([" ", "k", "K", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+        fs.showControls();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [full, fs]);
 
   // A small margin around the picture: more of the space goes to the video in a small window.
   const pad = full ? 0 : Math.round(clamp(Math.min(size.width, size.height) * 0.04, 10, 20));
@@ -69,7 +78,14 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
   const broken = Object.values(media).some((m) => m.state === "error");
   const empty = doc.clips.length === 0;
   return (
-    <div ref={shell} className="flex min-h-0 flex-1 flex-col bg-stage">
+    <div
+      ref={shell}
+      data-preview-shell
+      className="relative flex min-h-0 flex-1 flex-col bg-stage"
+      style={{ cursor: full && !fs.visible ? "none" : undefined }}
+      onPointerMove={full ? fs.showControls : undefined}
+      onPointerDown={full ? fs.showControls : undefined}
+    >
       <div
         ref={area}
         className="relative grid min-h-0 flex-1 place-items-center overflow-hidden"
@@ -120,7 +136,13 @@ export function Preview({ engineRef }: { engineRef: RefObject<PreviewEngine | nu
           </p>
         )}
       </div>
-      <Transport engineRef={engineRef} shell={shell} full={full} />
+      <Transport
+        engineRef={engineRef}
+        shell={shell}
+        full={full}
+        visible={fs.visible}
+        onHovering={fs.setHovering}
+      />
     </div>
   );
 }
@@ -131,10 +153,14 @@ function Transport({
   engineRef,
   shell,
   full,
+  visible,
+  onHovering,
 }: {
   engineRef: RefObject<PreviewEngine | null>;
   shell: RefObject<HTMLDivElement | null>;
   full: boolean;
+  visible: boolean;
+  onHovering: (h: boolean) => void;
 }) {
   const playing = usePlayback((s) => s.playing);
   const rate = usePlayback((s) => s.rate);
@@ -144,9 +170,23 @@ function Transport({
   const empty = total <= 0;
   const engine = () => engineRef.current;
   return (
-    <div className="@container grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-line panel-fill px-3">
+    <div
+      data-preview-transport
+      onPointerEnter={() => full && onHovering(true)}
+      onPointerLeave={() => full && onHovering(false)}
+      onClick={(e) => full && e.stopPropagation()}
+      onPointerDown={(e) => full && e.stopPropagation()}
+      className={cn(
+        full
+          ? "absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-6 pt-10 pb-4 text-white transition-opacity duration-200"
+          : "border-t border-line panel-fill px-3",
+        full && !visible && "pointer-events-none opacity-0",
+      )}
+    >
+      {full && <EditorSeekBar total={total} disabled={empty} onSeek={(t) => engine()?.seek(t)} />}
+      <div className={cn("@container grid grid-cols-[1fr_auto_1fr] items-center gap-2", full ? "mt-2.5" : "h-12 shrink-0")}>
       <div className="flex min-w-0 items-center">
-        <Clock total={total} />
+        <Clock total={total} full={full} />
       </div>
       <div className="flex items-center gap-0.5">
         <IconButton label="Go to start" shortcut="Home" disabled={empty} onClick={() => engine()?.seek(0)}>
@@ -222,16 +262,72 @@ function Transport({
           shortcut="F"
           onClick={() => void toggleFullscreen(shell.current)}
         >
-          <Maximize />
+          {full ? <Minimize2 /> : <Maximize />}
         </IconButton>
+      </div>
       </div>
     </div>
   );
 }
 
-export async function toggleFullscreen(el: HTMLElement | null) {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  else await el?.requestFullscreen();
+export { toggleFullscreen };
+
+function EditorSeekBar({
+  total,
+  disabled,
+  onSeek,
+}: {
+  total: number;
+  disabled: boolean;
+  onSeek: (t: number) => void;
+}) {
+  const time = usePlayback((s) => s.time);
+  const bar = useRef<HTMLDivElement>(null);
+  const seekAt = (e: PointerEvent<HTMLDivElement> | globalThis.PointerEvent) => {
+    const r = bar.current!.getBoundingClientRect();
+    onSeek(clamp((e.clientX - r.left) / r.width, 0, 1) * total);
+  };
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (disabled || e.button !== 0) return;
+    e.stopPropagation();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    seekAt(e);
+    const move = (ev: globalThis.PointerEvent) => seekAt(ev);
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+  const pct = `${clamp(time / Math.max(total, 0.001), 0, 1) * 100}%`;
+  return (
+    <div
+      ref={bar}
+      role="slider"
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={time}
+      data-preview-seek
+      onPointerDown={onPointerDown}
+      className={cn(
+        "group/seek relative flex h-5 touch-none items-center",
+        disabled ? "opacity-40" : "cursor-pointer",
+      )}
+    >
+      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] group-hover/seek:h-2">
+        <div className="accent-fill absolute inset-y-0 left-0 rounded-full" style={{ width: pct }} />
+      </div>
+      <div
+        className="pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 rounded-full bg-white shadow shadow-black/60 transition-transform group-hover/seek:scale-115"
+        style={{ left: pct }}
+      />
+    </div>
+  );
 }
 
 /**
@@ -267,7 +363,7 @@ export function stepFrame(engine: PreviewEngine | null, direction: 1 | -1, frame
   engine.seek((Math.floor(time / step + 1e-4) + direction * frames + 0.5) * step);
 }
 
-function Clock({ total }: { total: number }) {
+function Clock({ total, full }: { total: number; full?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const write = (t: number) => {
@@ -280,8 +376,11 @@ function Clock({ total }: { total: number }) {
   }, []);
   return (
     <span className="num text-sm whitespace-nowrap">
-      <span ref={ref} className="text-base font-medium text-ink" />
-      <span className="hidden text-dim @[480px]:inline"> / {timecode(total)}</span>
+      <span ref={ref} className={cn("text-base font-medium", full ? "text-white" : "text-ink")} />
+      <span className={cn("hidden @[480px]:inline", full ? "text-white/60" : "text-faint")}>
+        {" "}
+        / {timecode(total)}
+      </span>
     </span>
   );
 }

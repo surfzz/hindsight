@@ -48,6 +48,11 @@ impl Paths {
         self.library(s).join("Exports")
     }
 
+    /// Imported LUTs (looks), copied in so the originals can move.
+    pub fn luts(&self) -> PathBuf {
+        self.data.join("luts")
+    }
+
     pub fn buffer(&self) -> PathBuf {
         self.cache.join("replay-buffer")
     }

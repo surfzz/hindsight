@@ -1,5 +1,6 @@
 mod editor;
 mod library;
+mod looks;
 mod recording;
 mod system;
 
@@ -39,6 +40,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         recording::suspend_hotkeys,
         recording::listen_for_hotkey,
         recording::hotkey_problems,
+        recording::skipped_hotkey,
         library::list_clips,
         library::get_clip,
         library::rename_clip,
@@ -76,6 +78,11 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         editor::register_picture,
         editor::estimate_export,
         editor::start_export,
+        looks::lut_list,
+        looks::lut_import,
+        looks::lut_rename,
+        looks::lut_remove,
+        looks::lut_table,
         editor::list_exports,
         editor::cancel_export,
         editor::dismiss_export,

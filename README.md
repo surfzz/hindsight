@@ -10,7 +10,7 @@ with a hotkey, and lets you trim, combine, and export them without another progr
 
 ## Download
 
-Get `Hindsight-Setup-1.2.38.exe` from [Releases](../../releases/latest), run it, and click
+Get `Hindsight-Setup-1.2.43.exe` from [Releases](../../releases/latest), run it, and click
 Install. It needs no administrator rights. The installer is not code-signed, so Windows may say
 "Windows protected your PC": click **More info**, then **Run anyway**.
 
@@ -20,7 +20,7 @@ To check that your download is the real one, run this in PowerShell and compare 
 the SHA-256 on the release page:
 
 ```powershell
-Get-FileHash .\Hindsight-Setup-1.2.38.exe
+Get-FileHash .\Hindsight-Setup-1.2.43.exe
 ```
 
 ## Is it safe?
@@ -29,8 +29,10 @@ The source is here so anyone can check. In short:
 
 * **No network code.** The app includes no networking library, so it cannot send or receive
   anything. Open Resource Monitor, Network tab, while it runs: Hindsight has no connections.
-* **No keylogging.** It only looks at the keys of your own hotkeys and, if you turn on the input
-  overlay, the keys you put on it and your mouse. Nothing you press is stored, logged, or sent.
+* **No keylogging.** It looks at the keys of your own hotkeys and, if you turn on the input
+  overlay, the keys you put on it and your mouse. With **Strict keybinds** on (the default), the
+  moment a hotkey is pressed it also checks once whether any other key is held, and forgets the
+  answer. Nothing you press is stored, logged, or sent.
 * **Nothing injected into games.** It records with Windows Graphics Capture, the interface
   Snipping Tool and Teams use. See [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.md).
 * **Your clips stay on your PC.** There is no account and no cloud.
@@ -50,8 +52,10 @@ The source is here so anyone can check. In short:
   capture is reopened without losing the replay, and the log says why.
 * **Make clips smaller**: one click, or automatically after a few days, re-encodes clips with AV1
   (HEVC on older cards) on the graphics card at about half the size, looking the same.
-* **Colors per game**: give each game its own brightness, contrast, and saturation. It is applied on
-  the graphics card while recording, so clips are saved that way.
+* **Colors per game**: give each game its own brightness, contrast, saturation, and LUT. It is
+  applied on the graphics card while recording, so clips are saved that way.
+* **LUTs**: import color looks as .cube, .3dl and other 3D LUT files, set how strong they are, and
+  use them per game while recording or per clip in the editor. Hindsight keeps its own copy.
 * **Gradient theme**: pick two colors and an angle, and the whole app takes them on.
 * **Drag clips out**: drag a clip from the library straight into Discord, a folder, or any app
   that takes files.
@@ -69,11 +73,21 @@ The source is here so anyone can check. In short:
   you turn it on. Only the keys on the overlay and your mouse are read, with no hooks and nothing
   injected into games, and nothing you press is saved or logged. Anyone who watches a clip sees
   the keys you pressed, so leave it off when you type something private.
+* **Proof mode**: one switch (and an optional hotkey) that puts every gameplay key, M1 and M2
+  with clicks per second, mouse movement and the date and time (to a tenth of a second, with the
+  UTC offset) into clips and recordings, as supporting evidence of what your hands were doing.
+  Keys only count while the captured game is in front, and they are hidden while you type in chat
+  (from / or Enter, or 4 different text keys outside the block each within 1.2 s in a chat opened
+  by clicking, until Enter, Esc or a click). The left-hand gameplay block is always drawn; every
+  other key and button pops up beside it as a small chip with its real name (letters and
+  punctuation as the keyboard layout in use types them, plus Backspace, F keys, arrows, the number
+  pad, right Shift/Ctrl/Alt, M4/M5) and fades after release. Nothing is saved or logged, and no list of apps is recorded. A video can still
+  be edited, so it is not tamper-proof.
 * **Zoom while watching**: scroll over a clip to zoom in where the cursor is, drag to look around,
   0 to go back.
 * **Library** with search, filters, favorites, collections, hover previews, and import.
 * **Timeline editor**: trim, split, reorder, transitions, fades, speed, crop, color (brightness,
-  contrast, saturation, looks), motion blur from blended frames, text, music, undo,
+  contrast, saturation, looks, LUTs), motion blur from blended frames, text, music, undo,
   in 16:9, 9:16, and 1:1.
 * **Export** to MP4 (H.264, HEVC) or WebM up to 4K, on the graphics card where possible.
 * **Trash button on every clip**: one click moves it to the Recycle Bin, with Undo.
@@ -100,6 +114,12 @@ What it does and does not do around games: [docs/ANTI-CHEAT.md](docs/ANTI-CHEAT.
 | Alt+F12 | Open Hindsight |
 
 Caps Lock works as a hotkey too. Windows still turns capitals on and off when you press it.
+
+**Strict keybinds** (Settings > Hotkeys, on by default): a hotkey only works when exactly its keys
+are held. Crouching on Ctrl while walking on W and pressing E does not set off a Ctrl+E hotkey.
+Mouse buttons and a controller's own buttons never stop one, but keyboard keys that controller or
+remapping software sends in their place do. A game that uses exactly the same combination with
+nothing else held cannot be told apart from the hotkey, so pick a combination the game does not use.
 
 Closing the window keeps capture running in the tray. Quit from the tray icon. To have it ready
 after every restart, turn on **Start with Windows** in Settings, in the tray menu, or in the

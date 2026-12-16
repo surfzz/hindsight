@@ -11,6 +11,7 @@ mod imaging;
 mod inputs;
 mod library;
 mod logging;
+mod luts;
 mod media;
 mod memory;
 mod nowplaying;

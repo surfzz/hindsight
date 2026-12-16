@@ -305,6 +305,14 @@ impl Controller {
         Some((info.fps, info.height))
     }
 
+    /// The captured game's process (0 if none), and whether the capture is a whole screen, so
+    /// Proof mode only counts input while that game is in front.
+    pub fn session_target(&self) -> Option<(u32, bool)> {
+        let shared = self.shared.lock();
+        let d = &shared.session.as_ref()?.desired;
+        Some((d.pid, d.kind == "monitor"))
+    }
+
     pub fn refresh(&self) {
         let _ = self.tx.send(Command::Reconcile);
     }
@@ -581,12 +589,13 @@ impl Controller {
     }
 }
 
-fn grade_for(s: &Settings, game: Option<&str>) -> hindsight_engine::grade::Grade {
+fn grade_for(luts: &std::path::Path, s: &Settings, game: Option<&str>) -> hindsight_engine::grade::Grade {
     game.and_then(|g| s.recording.color_for(g))
         .map(|c| hindsight_engine::grade::Grade {
             brightness: c.brightness,
             contrast: c.contrast,
             saturation: c.saturation,
+            lut: crate::luts::for_capture(luts, &c.lut, c.lut_strength),
         })
         .unwrap_or_default()
 }
@@ -798,7 +807,7 @@ impl Worker {
                     r.set_gains(s.audio.desktop_gain, s.audio.mic_gain);
                     r.set_app_gains(crate::appaudio::recording_gains(&s));
                     let game = self.me.shared.lock().session.as_ref().and_then(|x| x.desired.game.clone());
-                    r.set_grade(grade_for(&s, game.as_deref()));
+                    r.set_grade(grade_for(&self.me.paths.luts(), &s, game.as_deref()));
                 }
                 self.follow_foreground();
                 self.reconcile();
@@ -1047,7 +1056,7 @@ impl Worker {
                             }
                             self.me.publish();
                         }
-                        c.recorder.set_grade(grade_for(&s, d.game.as_deref()));
+                        c.recorder.set_grade(grade_for(&self.me.paths.luts(), &s, d.game.as_deref()));
                         return;
                     }
                     if alive && c.recorder.recording().is_some() {
@@ -1191,7 +1200,7 @@ impl Worker {
                 min_qp: if r.auto_bitrate { video::economical_qp(r.quality_vs_speed) } else { 0 },
                 cursor: r.cursor,
                 gpu_priority: 7,
-                grade: grade_for(s, d.game.as_deref()),
+                grade: grade_for(&self.me.paths.luts(), s, d.game.as_deref()),
             },
             audio: AudioConfig {
                 desktop,

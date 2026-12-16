@@ -1,15 +1,17 @@
 import { ArrowLeftRight, Check } from "lucide-react";
 import { useEffect, useState } from "react";
-import { IconButton } from "@/components/ui/button";
+import { useApp } from "@/app/store";
+import { Button, IconButton } from "@/components/ui/button";
 import { AngleDial, ColorPicker } from "@/components/ui/color";
 import { Slider } from "@/components/ui/form";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { layoutPalette } from "@/lib/layouts";
 import { GRADIENTS, gradientOf } from "@/lib/theme";
 import type { Settings } from "@/lib/types";
 import { Group, Row, SaveLocation, Toggle, useSettings } from "./parts";
 
-const THEMES: { value: Settings["general"]["theme"]; label: string; colors: [string, string, string] }[] = [
+export const THEMES: { value: Settings["general"]["theme"]; label: string; colors: [string, string, string] }[] = [
   { value: "charcoal", label: "Charcoal", colors: ["#1d1f24", "#111215", "#212429"] },
   { value: "midnight", label: "Midnight", colors: ["#17171a", "#050506", "#191b20"] },
   { value: "slate", label: "Slate", colors: ["#2b303a", "#1b1e25", "#2d323d"] },
@@ -17,7 +19,7 @@ const THEMES: { value: Settings["general"]["theme"]; label: string; colors: [str
   { value: "pink", label: "Pink", colors: ["#ffc9dd", "#fff1f6", "#ffd0e2"] },
 ];
 
-const ACCENTS: {
+export const ACCENTS: {
   value: Settings["general"]["accent"];
   label: string;
   color: string;
@@ -115,6 +117,8 @@ export function GeneralTab() {
   const [s, patch] = useSettings();
   const g = s.general;
   const gradient = gradientOf(g);
+  const palette = layoutPalette(g);
+  const go = useApp((x) => x.go);
   const [blocked, setBlocked] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(
@@ -168,6 +172,16 @@ export function GeneralTab() {
       </Group>
 
       <Group title="Appearance">
+        {palette && (
+          <Row
+            label={`The ${palette.label} layout uses its own colors`}
+            hint="Your theme and accent color below come back when you turn its colors off in Layouts, or switch to Classic."
+          >
+            <Button size="sm" variant="secondary" onClick={() => go("settings", "layouts")}>
+              Layouts
+            </Button>
+          </Row>
+        )}
         <Row label="Theme" stacked>
           <div className="grid w-full grid-cols-6 gap-2.5" role="radiogroup" aria-label="Theme">
             {THEMES.map((t) => (

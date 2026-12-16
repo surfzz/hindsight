@@ -5,8 +5,8 @@ import { IconButton } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/misc";
 import { api, on } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import type { HotkeyAction } from "@/lib/types";
-import { Group, Row, useSettings } from "./parts";
+import type { HotkeyAction, SkippedHotkey } from "@/lib/types";
+import { Group, Row, Toggle, useSettings } from "./parts";
 
 const ACTIONS: { key: HotkeyAction; label: string; hint: string; fallback: string }[] = [
   { key: "saveReplay", label: "Save replay", hint: "Saves the last moments as a clip.", fallback: "Alt+F8" },
@@ -14,6 +14,7 @@ const ACTIONS: { key: HotkeyAction; label: string; hint: string; fallback: strin
   { key: "pauseRecording", label: "Pause or resume recording", hint: "Leaves the break out of the file.", fallback: "Alt+F6" },
   { key: "openApp", label: "Open Hindsight", hint: "Brings up this window.", fallback: "Alt+F12" },
   { key: "toggleMic", label: "Mute or unmute microphone", hint: "Only in recordings, not in voice chat.", fallback: "Alt+F11" },
+  { key: "toggleProof", label: "Proof mode on or off", hint: "Shows every gameplay key and a clock in clips.", fallback: "" },
 ];
 
 const NAMED: Record<string, string> = {
@@ -79,72 +80,112 @@ export function HotkeysTab() {
     };
   }, []);
   return (
-    <Group
-      title="Hotkeys"
-      description="Work everywhere, including inside games. Click one and press the new combination, then press it once more to see that it works."
-    >
-      {ACTIONS.map((a) => {
-        const combo = s.hotkeys[a.key];
-        const problem = problems.find((p) => p.action === a.key && p.combo === combo);
-        const clash = combo
-          ? ACTIONS.find((b) => b.key !== a.key && s.hotkeys[b.key].toLowerCase() === combo.toLowerCase())
-          : undefined;
-        return (
-          <Row
-            key={a.key}
-            label={a.label}
-            hint={
-              pressed === a.key ? (
-                <span className="flex items-center gap-1.5 text-ok">
-                  <Check className="size-3.5 shrink-0" /> It works
-                </span>
-              ) : clash ? (
-                <Warn>Also used for “{clash.label}”.</Warn>
-              ) : problem ? (
-                problem.shared ? problem.reason : <Warn>{problem.reason}</Warn>
-              ) : (
-                a.hint
-              )
-            }
-          >
-            <Recorder
-              value={combo}
-              bad={(!!problem && !problem.shared) || !!clash}
+    <>
+      <Group
+        title="Hotkeys"
+        description="Work everywhere, including inside games. Click one and press the new combination, then press it once more to see that it works."
+      >
+        {ACTIONS.map((a) => {
+          const combo = s.hotkeys[a.key];
+          const problem = problems.find((p) => p.action === a.key && p.combo === combo);
+          const clash = combo
+            ? ACTIONS.find((b) => b.key !== a.key && s.hotkeys[b.key].toLowerCase() === combo.toLowerCase())
+            : undefined;
+          return (
+            <Row
+              key={a.key}
               label={a.label}
-              onChange={(v) =>
-                patch((d) => {
-                  d.hotkeys[a.key] = v;
-                })
-              }
-            />
-            <IconButton
-              label="Remove"
-              size="sm"
-              disabled={!combo}
-              onClick={() =>
-                patch((d) => {
-                  d.hotkeys[a.key] = "";
-                })
+              hint={
+                pressed === a.key ? (
+                  <span className="flex items-center gap-1.5 text-ok">
+                    <Check className="size-3.5 shrink-0" /> It works
+                  </span>
+                ) : clash ? (
+                  <Warn>Also used for “{clash.label}”.</Warn>
+                ) : problem ? (
+                  problem.shared ? problem.reason : <Warn>{problem.reason}</Warn>
+                ) : (
+                  a.hint
+                )
               }
             >
-              <X />
-            </IconButton>
-            <IconButton
-              label={`Reset to ${a.fallback}`}
-              size="sm"
-              disabled={combo === a.fallback}
-              onClick={() =>
-                patch((d) => {
-                  d.hotkeys[a.key] = a.fallback;
-                })
-              }
-            >
-              <RotateCcw />
-            </IconButton>
-          </Row>
-        );
-      })}
-    </Group>
+              <Recorder
+                value={combo}
+                bad={(!!problem && !problem.shared) || !!clash}
+                label={a.label}
+                onChange={(v) =>
+                  patch((d) => {
+                    d.hotkeys[a.key] = v;
+                  })
+                }
+              />
+              <IconButton
+                label="Remove"
+                size="sm"
+                disabled={!combo}
+                onClick={() =>
+                  patch((d) => {
+                    d.hotkeys[a.key] = "";
+                  })
+                }
+              >
+                <X />
+              </IconButton>
+              <IconButton
+                label={a.fallback ? `Reset to ${a.fallback}` : "Reset to none"}
+                size="sm"
+                disabled={combo === a.fallback}
+                onClick={() =>
+                  patch((d) => {
+                    d.hotkeys[a.key] = a.fallback;
+                  })
+                }
+              >
+                <RotateCcw />
+              </IconButton>
+            </Row>
+          );
+        })}
+      </Group>
+      <Group title="How they react">
+        <Toggle
+          label="Strict keybinds"
+          hint={<StrictHint strict={s.hotkeys.strict} />}
+          checked={s.hotkeys.strict}
+          onChange={(v) =>
+            patch((d) => {
+              d.hotkeys.strict = v;
+            })
+          }
+        />
+      </Group>
+    </>
+  );
+}
+
+function ago(seconds: number) {
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  return `${Math.round(minutes / 60)} h ago`;
+}
+
+function StrictHint({ strict }: { strict: boolean }) {
+  const [last, setLast] = useState<SkippedHotkey | null>(null);
+  useEffect(() => {
+    void api.skippedHotkey().then(setLast);
+    return on("hotkey-skipped", setLast);
+  }, []);
+  const plain = "A hotkey only works when exactly its keys are held, so pressing it while also holding another key, like W or Shift in a game, does nothing.";
+  if (!strict || !last) return plain;
+  const label = ACTIONS.find((a) => a.key === last.action)?.label ?? "A hotkey";
+  return (
+    <>
+      {plain}{" "}
+      <span className="text-faint">
+        Last ignored: {label}, {ago(last.secondsAgo)}, with {last.keys.join(" + ")} also held.
+      </span>
+    </>
   );
 }
 
@@ -157,7 +198,7 @@ function Warn({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Recorder({
+export function Recorder({
   value,
   bad,
   label,

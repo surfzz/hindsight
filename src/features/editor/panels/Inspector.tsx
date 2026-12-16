@@ -40,6 +40,7 @@ import {
   type TimelineClip,
 } from "../model/types";
 import { revealSource } from "./MediaPanel";
+import { LutPicker, MissingLook } from "@/features/looks/LutPicker";
 
 // Editor rework: Kyrie. The inspector says what is selected, groups clip settings into
 // tabs so nothing needs a long scroll, and keeps project-wide settings (motion blur,
@@ -239,7 +240,7 @@ function MotionBlurSection() {
   const frames = blurFrames({ ...mb, enabled: true }, fps, 1);
   const nothing = doc.clips.length > 0 && frames < 2;
   const note = nothing
-    ? `Your clips have ${Math.round(fps)} FPS, so at ${mb.fps} FPS there is nothing to blend. Record at 120 FPS, or export at 30 FPS.`
+    ? `Your clips have ${Math.round(fps)} fps, so at ${mb.fps} fps there is nothing to blend. Record at 120 fps, or export at 30 fps.`
     : doc.clips.length
       ? `Blends ${frames} recorded frames into each of ${mb.fps} per second. The preview shows an approximation while playing.`
       : "";
@@ -271,8 +272,8 @@ function MotionBlurSection() {
               value={mb.fps}
               onChange={(v) => set({ fps: v })}
               options={[
-                { value: 30, label: "30 FPS" },
-                { value: 60, label: "60 FPS" },
+                { value: 30, label: "30 fps" },
+                { value: 60, label: "60 fps" },
               ]}
             />
           </Field>
@@ -547,6 +548,7 @@ function ClipInspector({ clip }: { clip: TimelineClip }) {
             </button>
           </Section>
         )}
+        {tab === "look" && <LutSection clip={clip} up={up} />}
 
         {tab === "audio" && (
           <Section
@@ -743,7 +745,18 @@ function TextInspector({ text }: { text: TextOverlay }) {
                 active={text.outline}
                 onClick={() => up({ outline: !text.outline })}
               >
-                <span aria-hidden className="text-sm font-bold [-webkit-text-stroke:1px_currentColor]">A</span>
+                {/* A hollow "A", drawn as a shape rather than stroked text. */}
+                <svg
+                  aria-hidden
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                >
+                  <path d="M4 20 10.4 4h3.2L20 20h-3.3l-1.5-4H8.8l-1.5 4Z" />
+                  <path d="M9.9 13h4.2L12 7.6Z" />
+                </svg>
               </IconButton>
               <IconButton
                 label="Background"
@@ -1192,5 +1205,55 @@ export function AspectPicker({ value, onChange }: { value: Aspect; onChange: (a:
         </button>
       ))}
     </div>
+  );
+}
+
+/** An imported LUT on the clip, applied before the color sliders. */
+function LutSection({
+  clip,
+  up,
+}: {
+  clip: TimelineClip;
+  up: (patch: Partial<TimelineClip>, merge?: string) => void;
+}) {
+  const edit = useEditor((s) => s.edit);
+  const others = useEditor((s) =>
+    s.doc.clips.some((c) => c.id !== clip.id && (c.lut !== clip.lut || c.lutStrength !== clip.lutStrength)),
+  );
+  return (
+    <Section title="LUT" action={<Reset show={!!clip.lut} onClick={() => up({ lut: "", lutStrength: 1 })} />}>
+      <LutPicker label="LUT" value={clip.lut} onChange={(lut) => up({ lut })} />
+      {clip.lut ? (
+        <SliderField
+          label="Strength"
+          value={clip.lutStrength}
+          min={0}
+          max={1}
+          step={0.01}
+          format={percent}
+          onChange={(v) => up({ lutStrength: v }, "lut-strength")}
+        />
+      ) : (
+        <p className="text-xs text-dim">
+          Import a color look from a .cube, .3dl or similar file. It goes on before the sliders above.
+        </p>
+      )}
+      <MissingLook value={clip.lut} />
+      {clip.lut && (
+        <button
+          type="button"
+          className="self-start text-xs text-accent-fg hover:underline disabled:opacity-50 disabled:hover:no-underline"
+          disabled={!others}
+          onClick={() =>
+            edit((d) => ({
+              ...d,
+              clips: d.clips.map((c) => ({ ...c, lut: clip.lut, lutStrength: clip.lutStrength })),
+            }))
+          }
+        >
+          Use this look on every clip
+        </button>
+      )}
+    </Section>
   );
 }

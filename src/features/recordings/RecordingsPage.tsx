@@ -232,11 +232,11 @@ function Dashed({ children }: { children: ReactNode }) {
 
 const IDLE: Record<
   Status["state"],
-  { label: string; dot: string; breathe?: boolean }
+  { label: string; dot: string }
 > = {
   off: { label: "Capture off", dot: "bg-faint" },
-  waiting: { label: "Standing by", dot: "bg-warn-dot", breathe: true },
-  starting: { label: "Starting", dot: "bg-warn-dot", breathe: true },
+  waiting: { label: "Standing by", dot: "bg-warn-dot" },
+  starting: { label: "Starting", dot: "bg-warn-dot" },
   buffering: { label: "Ready", dot: "bg-ok" },
   recording: { label: "Recording", dot: "bg-rec" },
   paused: { label: "Paused", dot: "bg-warn-dot" },
@@ -259,11 +259,6 @@ function RecordCard() {
   const paused = rec?.paused ?? false;
   const keys = settings.hotkeys;
   const written = bytes(live?.status.recording?.bytes ?? rec?.bytes ?? 0);
-  const tone = rec
-    ? paused
-      ? "var(--warn)"
-      : "var(--rec)"
-    : "var(--accent-fg)";
   const toggle = () =>
     void attempt(
       rec ? "Could not stop recording" : "Could not start recording",
@@ -280,9 +275,9 @@ function RecordCard() {
     ? {
         label: paused ? "Paused" : "Recording",
         dot: paused ? "bg-warn-dot" : "bg-rec",
-        halo: !paused,
+        blink: !paused,
       }
-    : { ...IDLE[status.state], halo: false };
+    : { ...IDLE[status.state], blink: false };
 
   return (
     <section
@@ -292,33 +287,18 @@ function RecordCard() {
         rec ? (paused ? "border-warn/45" : "border-rec/45") : "border-line",
       )}
     >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 -z-10 transition-[background] duration-300"
-        style={{
-          background: `radial-gradient(60% 150% at 0% 0%, color-mix(in oklab, ${tone} 13%, transparent), transparent 72%)`,
-        }}
-      />
       <div className="flex flex-wrap items-center gap-x-5 gap-y-4 p-5">
         <RecordOrb recording={rec !== null} paused={paused} />
         <div className="min-w-0 flex-1 basis-64">
-          <span className="inline-flex h-5.5 items-center gap-1.5 rounded-full bg-tint/7 px-2.5 text-2xs font-semibold tracking-wider text-ink uppercase">
+          <span className="inline-flex h-5.5 items-center gap-1.5 rounded-full bg-tint/7 px-2.5 text-xs font-medium text-ink">
+            {/* The record light: the only thing that moves here, and only while recording. */}
             <span
               className={cn(
-                "relative size-2 rounded-full",
+                "size-2 rounded-full",
                 pill.dot,
-                "breathe" in pill && pill.breathe && "animate-breathe",
+                pill.blink && "animate-pulse-dot motion-reduce:animate-none",
               )}
-            >
-              {pill.halo && (
-                <span
-                  className={cn(
-                    "absolute inset-0 animate-halo rounded-full motion-reduce:hidden",
-                    pill.dot,
-                  )}
-                />
-              )}
-            </span>
+            />
             {pill.label}
           </span>
           {rec ? (
@@ -452,7 +432,7 @@ function Fact({
   );
 }
 
-/** The record symbol: a red dot in a ring, which ripples while recording and shows Pause when paused. */
+/** The record symbol: a red dot in a ring, which turns solid while recording and shows Pause when paused. */
 function RecordOrb({
   recording,
   paused,
@@ -466,12 +446,6 @@ function RecordOrb({
       aria-hidden="true"
       className="relative grid size-18 shrink-0 place-items-center"
     >
-      {recording && !paused && (
-        <span
-          className="absolute inset-0 animate-ripple rounded-full motion-reduce:hidden"
-          style={{ boxShadow: `0 0 0 1.5px ${color}` }}
-        />
-      )}
       <span
         className="absolute inset-0 rounded-full"
         style={{
@@ -482,13 +456,7 @@ function RecordOrb({
       {paused ? (
         <Pause className="relative size-6 text-warn" fill="currentColor" />
       ) : (
-        <span
-          className={cn(
-            "relative size-6 rounded-full bg-rec",
-            recording && "animate-breathe",
-          )}
-          style={{ boxShadow: "0 0 18px -2px var(--rec)" }}
-        />
+        <span className="relative size-6 rounded-full bg-rec" />
       )}
     </div>
   );
@@ -541,7 +509,7 @@ function GameTag({ clip }: { clip: Clip }) {
 
 function NewTag() {
   return (
-    <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs leading-4 font-semibold text-ink">
+    <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs leading-4 font-medium text-ink">
       New
     </span>
   );
